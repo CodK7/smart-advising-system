@@ -111,6 +111,10 @@ function exposesInternalAiMaterial(reply: string): boolean {
 let cachedPgClient: Client | null = null;
 let cachedSqliteClient: Client | null = null;
 
+function isCloudflareWorkerRuntime(): boolean {
+  return typeof globalThis !== 'undefined' && 'Cloudflare' in (globalThis as Record<string, unknown>);
+}
+
 function getDatabaseClient(env: Env): Client {
   // Workers: Hyperdrive provides the connection string.
   if (env.HYPERDRIVE?.connectionString) {
@@ -125,6 +129,9 @@ function getDatabaseClient(env: Env): Client {
       cachedPgClient = createPostgresClient(env.DATABASE_URL.trim());
     }
     return cachedPgClient;
+  }
+  if (isCloudflareWorkerRuntime()) {
+    throw new Error('HYPERDRIVE must be configured for the Cloudflare Worker database connection.');
   }
   // Node.js fallback: local SQLite.
   if (!cachedSqliteClient) {
@@ -466,7 +473,7 @@ function requireParam(c: Context, name: string): string {
 }
 
 function isProduction(env: Env): boolean {
-  return env.NODE_ENV === 'production' || (typeof globalThis !== 'undefined' && 'Cloudflare' in (globalThis as Record<string, unknown>));
+  return env.NODE_ENV === 'production' || isCloudflareWorkerRuntime();
 }
 
 function safeErrorSummary(error: unknown, env: Env): string {
@@ -582,6 +589,33 @@ function validateProductionOrigin(env: Env): void {
   trustedProductionOrigin = parsed.origin;
 }
 
+function allowedApiOrigin(c: Context<{ Variables: Variables }>): string | undefined {
+  const origin = c.req.header('origin');
+  if (!origin) return undefined;
+  const env = c.get('env');
+  const expectedOrigin = isProduction(env) && trustedProductionOrigin
+    ? trustedProductionOrigin
+    : new URL(c.req.url).origin;
+  return origin === expectedOrigin ? origin : undefined;
+}
+
+// -- CORS (same trusted origin only; credentials are session cookies) -------
+
+app.use('/api/*', async (c, next) => {
+  const origin = allowedApiOrigin(c);
+  if (origin) {
+    c.header('Access-Control-Allow-Origin', origin);
+    c.header('Access-Control-Allow-Methods', 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS');
+    c.header('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
+    c.header('Access-Control-Allow-Credentials', 'true');
+    c.header('Vary', 'Origin');
+  }
+  if (c.req.method === 'OPTIONS') {
+    return c.body(null, origin ? 204 : 403);
+  }
+  await next();
+});
+
 // -- Security headers (API only) -------------------------------------------
 
 app.use('/api/*', async (c, next) => {
@@ -621,17 +655,13 @@ app.use('/api/*', async (c, next) => {
 
 app.use('/api/*', async (c, next) => {
   c.header('Cache-Control', 'no-store');
-  const env = c.get('env');
   if (['GET', 'HEAD', 'OPTIONS'].includes(c.req.method)) return await next();
   if (c.req.header('sec-fetch-site') === 'cross-site') {
     return c.json({ error: 'Cross-site request rejected.', code: 'ORIGIN_REJECTED' }, 403);
   }
   const origin = c.req.header('origin');
   if (!origin) return await next();
-  const expectedOrigin = isProduction(env) && trustedProductionOrigin
-    ? trustedProductionOrigin
-    : `${new URL(c.req.url).protocol}//${c.req.header('host')}`;
-  if (origin !== expectedOrigin) {
+  if (origin !== allowedApiOrigin(c)) {
     return c.json({ error: 'Cross-origin request rejected.', code: 'ORIGIN_REJECTED' }, 403);
   }
   await next();
