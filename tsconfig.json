@@ -33,6 +33,7 @@
   },
   "include": [
     "server.ts",
+    "functions/**/*.ts",
     "src/**/*.ts",
     "src/**/*.tsx",
     "tests/**/*.ts"

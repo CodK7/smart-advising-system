@@ -1,6 +1,6 @@
 # Codk7 — UTAS Smart Academic Advising System
 
-A bilingual React, TypeScript, Hono, and PostgreSQL academic-advising application for UTAS Nizwa. Authentication, authorization, sessions, academic records, messaging, advisor notes, settings, and AI context are enforced on the backend. Deployed to **Cloudflare Workers** with the existing PostgreSQL database (Neon or any hosted provider) accessed via **Cloudflare Hyperdrive**.
+A bilingual React, TypeScript, Hono, and PostgreSQL academic-advising application for UTAS Nizwa. Authentication, authorization, sessions, academic records, messaging, advisor notes, settings, and AI context are enforced on the backend. It can be deployed to **Cloudflare Pages** with the API mounted as a Pages Function at `/api/*` and the existing PostgreSQL database (Neon or any hosted provider) accessed via **Cloudflare Hyperdrive**.
 
 ## Requirements
 
@@ -66,12 +66,15 @@ GEMINI_MODEL=gemini-3.6-flash
 APP_ORIGIN=http://127.0.0.1:5173
 ```
 
-### Cloudflare Workers (production)
+### Cloudflare Pages (production)
 
-- `HYPERDRIVE` binding → PostgreSQL connection string (configured in `wrangler.toml`)
-- `GEMINI_API_KEY` → `wrangler secret put GEMINI_API_KEY`
-- `GEMINI_MODEL` → `wrangler secret put GEMINI_MODEL` or set in the dashboard
-- `APP_ORIGIN` → required, set in the Cloudflare dashboard (HTTPS origin URL)
+- `HYPERDRIVE` binding → the PostgreSQL Hyperdrive configuration used by the Pages Function
+- `GEMINI_API_KEY` → optional secret; add it under Pages **Settings → Environment variables** as an encrypted/secret variable
+- `GEMINI_MODEL` → optional variable; defaults to `gemini-3.6-flash`
+- `APP_ORIGIN` → required in production; set it to the exact deployed HTTPS origin, for example `https://your-project.pages.dev`
+- `NODE_ENV=production` → set this for the Production environment
+
+Use `npm run build` as the Pages build command and `dist` as the build output directory. The `functions/api/[[path]].ts` file is discovered automatically by Pages and forwards every `/api/*` request to Hono. Add the Hyperdrive binding in the Pages project dashboard (or the Pages Wrangler configuration) and redeploy after changing bindings or variables.
 
 Never place secrets in variables prefixed with `VITE_`, because Vite exposes those values to browser code.
 
@@ -96,29 +99,24 @@ Never place secrets in variables prefixed with `VITE_`, because Vite exposes tho
 
 Test databases are created in temporary directories and do not replace the workspace database.
 
-## Production deployment (Cloudflare Workers)
+## Production deployment (Cloudflare Pages)
 
 1. Run `npm ci` and `npm test` locally.
-2. Create a Cloudflare account and install Wrangler: `npm install -g wrangler` (or use `npx wrangler`).
-3. Authenticate: `npx wrangler login`.
-4. Create a Hyperdrive instance pointing to your PostgreSQL database:
+2. In the Pages project, set the build command to `npm run build` and the output directory to `dist`.
+3. Create a Hyperdrive instance pointing to your PostgreSQL database:
    ```bash
    npx wrangler hyperdrive create utas-db --connection-string="postgres://user:pass@host:port/db"
    ```
-   Note the returned Hyperdrive ID and paste it into `wrangler.toml` under `[[hyperdrive]] id`.
-5. Build the frontend: `npm run build`.
-6. Set secrets:
-   ```bash
-   npx wrangler secret put GEMINI_API_KEY
-   npx wrangler secret put APP_ORIGIN   # e.g. https://your-domain.example
-   ```
-7. Deploy: `npm run cf:deploy`.
+   Note the returned Hyperdrive ID for the Pages binding setup.
+4. In Pages **Settings → Bindings**, add the Hyperdrive binding with the name `HYPERDRIVE`.
+5. In Pages **Settings → Environment variables**, set `APP_ORIGIN`, `NODE_ENV`, and the optional Gemini variables for both Preview and Production as needed.
+6. Redeploy the Pages project.
 
-The Worker serves the API at `/api/*` and the built frontend assets from `dist/` via Cloudflare's Assets binding. A Cloudflare Cron Trigger purges expired sessions every hour.
+Pages serves the React assets from `dist/` and the Pages Function serves Hono at `/api/*`. The frontend already calls same-origin relative paths such as `/api/health`, so no `VITE_API_URL` is required.
 
 ### Architecture
 
-- **Backend**: Hono on Cloudflare Workers (`src/worker.ts` → `server.ts`)
+- **Backend**: Hono on Cloudflare Pages Functions (`functions/api/[[path]].ts` → `server.ts`)
 - **Database**: PostgreSQL on Neon (or any provider) via Cloudflare Hyperdrive
 - **Frontend**: React 19 + Vite 6 + Tailwind CSS 4, built to `dist/` and served as static assets
 - **Sessions**: HTTP-only `Secure` cookies; session data stored in the `sessions` table
