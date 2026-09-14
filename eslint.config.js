@@ -9,7 +9,7 @@ export default tseslint.config(
   {
     ignores: [
       '.agents/**', '.claude/**', '.codex/**', '.git/**', '.impeccable/**', '.vscode/**',
-      'dist/**', 'docs/**', 'node_modules/**', 'coverage/**',
+      'dist/**', 'docs/**', 'node_modules/**', 'coverage/**', 'tmp/**', '.wrangler/**',
     ],
   },
   js.configs.recommended,

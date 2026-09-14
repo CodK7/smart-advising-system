@@ -134,3 +134,19 @@ Pages serves the React assets from `dist/` and the Pages Function serves Hono at
 The project does not invent academic facts missing or conflicting in the supplied source dataset. Known curriculum gaps and conflicts are recorded in `database/dataset.ts` and reported by the database seeder and verifier.
 
 See `VERIFICATION.md` for the checks run on the delivered archive.
+
+## Render deployment
+
+The repository includes `render.yaml` for a Node.js Web Service. Use PostgreSQL through `DATABASE_URL`; the local SQLite fallback is intended for development only because Render's filesystem is ephemeral unless a persistent disk is attached.
+
+Required Render settings:
+
+- Build command: `npm ci && npm run build`
+- Start command: `npm start`
+- Health check path: `/api/health`
+- `NODE_ENV=production`
+- `APP_ORIGIN`: the exact HTTPS service URL, such as `https://your-service.onrender.com`
+- `DATABASE_URL`: a PostgreSQL database initialized with the PostgreSQL schema and official seed/verification workflow
+- `GEMINI_API_KEY`: optional; the local advisor fallback remains available when it is empty
+
+The server uses Render's `PORT` and listens on `0.0.0.0`.

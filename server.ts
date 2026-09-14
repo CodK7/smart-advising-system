@@ -1532,7 +1532,19 @@ async function startNodeServer(): Promise<void> {
   if (env.NODE_ENV === 'production') {
     try {
       const { serveStatic } = await import('@hono/node-server/serve-static');
-      app.use('/*', serveStatic({ root: './' }));
+      // Serve the Vite output. Serving the repository root would expose the
+      // source index.html and leave the browser pointing at /src/main.tsx.
+      app.use('/*', serveStatic({
+        root: './dist',
+        onFound: (path, c) => {
+          const normalizedPath = path.replaceAll('\\', '/');
+          if (normalizedPath.includes('/assets/')) {
+            c.header('Cache-Control', 'public, max-age=31536000, immutable');
+          } else {
+            c.header('Cache-Control', 'no-cache');
+          }
+        },
+      }));
       app.get('*', serveStatic({ path: './dist/index.html' }));
     } catch {
       console.warn('Built dist/ not found. Run `npm run build` before starting the production server.');
@@ -1550,7 +1562,8 @@ async function startNodeServer(): Promise<void> {
   console.log(`Server running on http://localhost:${port}`);
   try {
     const { serve } = await import('@hono/node-server');
-    serve({ fetch: app.fetch, port });
+    // Render requires the web process to listen on all interfaces.
+    serve({ fetch: app.fetch, port, hostname: '0.0.0.0' });
   } catch (err) {
     console.error('Failed to start Node.js server:', err instanceof Error ? err.message : String(err));
     process.exitCode = 1;
