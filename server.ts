@@ -543,6 +543,19 @@ type Variables = {
 
 export const app = new Hono<{ Variables: Variables }>();
 
+/**
+ * Cheap liveness probes. These routes intentionally run before database,
+ * session, and AI middleware so Render can wake/check the process while the
+ * database performs its asynchronous startup validation.
+ */
+function healthResponse(c: Context<{ Variables: Variables }>) {
+  c.header('Cache-Control', 'no-store');
+  return c.json({ ok: true, mode: 'server' });
+}
+
+app.get('/health', healthResponse);
+app.get('/api/health', healthResponse);
+
 // -- Error handler ----------------------------------------------------------
 
 app.onError((err, c) => {
@@ -698,8 +711,21 @@ const chatLimits = new Map<string, { lastAt: number; count: number; resetAt: num
 const chatInFlight = new Set<string>();
 const CHAT_MAX_PER_MIN = 20;
 const CHAT_MIN_INTERVAL_MS = 1_500;
+const MAX_LOGIN_RATE_LIMIT_KEYS = 5_000;
+
+function pruneLoginRateLimits(now: number): void {
+  for (const [key, entry] of loginAttempts) {
+    if (entry.resetAt <= now) loginAttempts.delete(key);
+  }
+  if (loginAttempts.size <= MAX_LOGIN_RATE_LIMIT_KEYS) return;
+  const oldest = [...loginAttempts.entries()]
+    .sort(([, left], [, right]) => left.resetAt - right.resetAt)
+    .slice(0, loginAttempts.size - MAX_LOGIN_RATE_LIMIT_KEYS);
+  for (const [key] of oldest) loginAttempts.delete(key);
+}
 
 function checkLoginRateLimit(ip: string, identifier: string, now: number): { retryAfter: number } | null {
+  pruneLoginRateLimits(now);
   const lowerIdentifier = identifier.normalize('NFKC').trim().toLowerCase().slice(0, 120);
   const keys = [
     { key: 'global', limit: LOGIN_MAX_GLOBAL_ATTEMPTS },
@@ -740,14 +766,6 @@ function checkChatRateLimit(userId: string, now: number): { retryAfter: number }
 // ---------------------------------------------------------------------------
 // Routes
 // ---------------------------------------------------------------------------
-
-/** Unauthenticated liveness probe; it exposes no account or database data. */
-app.get('/api/health', (c) => {
-  const ai = c.get('ai');
-  // Report `mode: 'server'` to match the contract the integration test asserts
-  // against (this app does not have a client-only mock mode).
-  return c.json({ ok: true, mode: 'server', aiConfigured: ai.isConfigured });
-});
 
 // -- Auth -------------------------------------------------------------------
 
@@ -1502,30 +1520,7 @@ async function startNodeServer(): Promise<void> {
     validateProductionOrigin(env);
   }
 
-  // Verify the database is reachable and run startup integrity checks.
   const db = getDatabaseClient(env);
-  try {
-    await db.execute('SELECT COUNT(*) FROM users');
-    const version = await db.execute("SELECT value FROM app_metadata WHERE key = 'schema_version'");
-    const expectedSchemaVersion = env.DATABASE_URL ? '7' : '6';
-    if (String(version.rows[0]?.value ?? '') !== expectedSchemaVersion) {
-      throw new Error('database schema is out of date');
-    }
-    await ensurePerformanceIndexes(db);
-    if (env.NODE_ENV === 'production') {
-      const credentialMode = await db.execute("SELECT value FROM app_metadata WHERE key = 'credential_mode'");
-      if (String(credentialMode.rows[0]?.value ?? '') !== 'official-pdf-scrypt') {
-        throw new Error('database credentials are not synchronized with the official PDF accounts');
-      }
-    }
-    await assertOfficialAccountState(db, { checkCredentialHashes: env.NODE_ENV === 'production' });
-  } catch (err) {
-    const recovery = env.NODE_ENV === 'production'
-      ? 'Restore a verified backup or run an explicit, reviewed schema migration before restarting the service.'
-      : 'Run `npm run db:reset` to rebuild the local development database, or set DATABASE_URL for PostgreSQL.';
-    throw new Error(`The configured ${env.DATABASE_URL ? 'PostgreSQL' : 'SQLite'} database could not be read (${err instanceof Error ? err.message : String(err)}). ${recovery}`);
-  }
-  await purgeExpiredSessions(db);
 
   // In production mode, serve the built frontend from dist/.
   // In development mode, inform the user to run the Vite dev server separately.
@@ -1563,11 +1558,67 @@ async function startNodeServer(): Promise<void> {
   try {
     const { serve } = await import('@hono/node-server');
     // Render requires the web process to listen on all interfaces.
-    serve({ fetch: app.fetch, port, hostname: '0.0.0.0' });
+    const httpServer = serve({ fetch: app.fetch, port, hostname: '0.0.0.0' });
+    startOptionalKeepAlive(env);
+    void validateDatabaseAfterBind(db, env);
+    process.once('SIGTERM', () => httpServer.close());
+    process.once('SIGINT', () => httpServer.close());
   } catch (err) {
     console.error('Failed to start Node.js server:', err instanceof Error ? err.message : String(err));
     process.exitCode = 1;
   }
+}
+
+async function validateDatabaseAfterBind(db: Client, env: Env): Promise<void> {
+  try {
+    await db.execute('SELECT COUNT(*) FROM users');
+    const version = await db.execute("SELECT value FROM app_metadata WHERE key = 'schema_version'");
+    const expectedSchemaVersion = env.DATABASE_URL ? '7' : '6';
+    if (String(version.rows[0]?.value ?? '') !== expectedSchemaVersion) {
+      throw new Error('database schema is out of date');
+    }
+    await ensurePerformanceIndexes(db);
+    if (env.NODE_ENV === 'production') {
+      const credentialMode = await db.execute("SELECT value FROM app_metadata WHERE key = 'credential_mode'");
+      if (String(credentialMode.rows[0]?.value ?? '') !== 'official-pdf-scrypt') {
+        throw new Error('database credentials are not synchronized with the official PDF accounts');
+      }
+    }
+    await assertOfficialAccountState(db, { checkCredentialHashes: env.NODE_ENV === 'production' });
+    await purgeExpiredSessions(db);
+    console.log('[Startup] Database validation completed.');
+  } catch (err) {
+    const recovery = env.NODE_ENV === 'production'
+      ? 'Restore a verified backup or run an explicit, reviewed schema migration before restarting the service.'
+      : 'Run `npm run db:reset` to rebuild the local development database, or set DATABASE_URL for PostgreSQL.';
+    console.error(`Startup database validation failed: ${err instanceof Error ? err.message : String(err)}. ${recovery}`);
+    process.exitCode = 1;
+  }
+}
+
+/** Optional process-local keep-alive; configure KEEPALIVE_URL for a public URL. */
+function startOptionalKeepAlive(env: Env): void {
+  const url = process.env.KEEPALIVE_URL?.trim();
+  if (!url || env.NODE_ENV !== 'production') return;
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+    if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('unsupported protocol');
+  } catch {
+    console.warn('[KeepAlive] Ignoring invalid KEEPALIVE_URL.');
+    return;
+  }
+  const intervalMs = Math.max(60_000, Number(process.env.KEEPALIVE_INTERVAL_MS ?? 10 * 60_000));
+  const timer = setInterval(() => {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 10_000);
+    void fetch(parsed, { signal: controller.signal, headers: { 'User-Agent': 'smart-advising-keepalive' } })
+      .catch((err) => console.warn('[KeepAlive] Ping failed:', err instanceof Error ? err.message : String(err)))
+      .finally(() => clearTimeout(timeout));
+  }, intervalMs);
+  timer.unref?.();
+  process.once('SIGTERM', () => clearInterval(timer));
+  process.once('SIGINT', () => clearInterval(timer));
 }
 
 startNodeServer().catch((err) => {
