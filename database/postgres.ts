@@ -2,15 +2,30 @@
  * Promise-based PostgreSQL adapter.  It intentionally has the same small
  * surface as the SQLite adapter, so application code remains database-agnostic.
  *
- * Compatible with both Node.js and Cloudflare Workers:
- * - In Node.js, pass a standard postgres:// connection string.
- * - In Cloudflare Workers, pass env.HYPERDRIVE.connectionString from a
- *   Hyperdrive binding. The `pg` library uses `net.Socket` which Cloudflare's
- *   Workers runtime polyfills via `nodejs_compat_v2`; Hyperdrive intercepts
- *   those connections and provides a managed pool against the origin database.
+ * Pass a standard postgres:// connection string (for example from Neon).
  */
-import { Pool, type PoolClient } from 'pg';
+import pg, { Pool } from 'pg';
 import type { Client, InArgs, InStatement, ResultSet, Row, Transaction } from './sqlite.js';
+
+/** What the adapter needs from a pool; `pg.Pool` satisfies it (tests substitute PGlite). */
+export interface PoolLike {
+  query(sql: string, args?: unknown[]): Promise<{ rows: unknown[]; rowCount: number | null }>;
+  connect(): Promise<PoolClientLike>;
+  end(): Promise<void>;
+}
+export interface PoolClientLike {
+  query(sql: string, args?: unknown[]): Promise<{ rows: unknown[]; rowCount: number | null }>;
+  release(): void;
+}
+
+/**
+ * PostgreSQL returns int8 (COUNT, SUM) and NUMERIC as strings; SQLite returns
+ * numbers. Parse them to numbers so both databases behave the same.
+ */
+export const POSTGRES_NUMBER_PARSERS: Record<number, (value: string) => number> = {
+  20: (value) => Number(value),
+  1700: (value) => Number(value),
+};
 
 function normalize(statement: InStatement): { sql: string; args: InArgs } {
   return typeof statement === 'string'
@@ -19,7 +34,7 @@ function normalize(statement: InStatement): { sql: string; args: InArgs } {
 }
 
 /** Convert the project's established SQLite-style placeholders to PostgreSQL. */
-function postgresSql(sql: string): string {
+export function postgresSql(sql: string): string {
   let parameter = 0;
   let quoted = false;
   let output = '';
@@ -38,24 +53,25 @@ function postgresSql(sql: string): string {
     output += !quoted && character === '?' ? `$${++parameter}` : character;
   }
   return output
-    .replace(/datetime\('now'\s*,\s*'\+([0-9]+) hours'\)/gi, "CURRENT_TIMESTAMP + INTERVAL '$1 hours'")
+    .replace(/datetime\('now'\s*,\s*'([+-])([0-9]+) (hours|days)'\)/gi, (_match, sign: string, amount: string, unit: string) =>
+      `CURRENT_TIMESTAMP ${sign} INTERVAL '${amount} ${unit}'`)
     .replace(/datetime\('now'\)/gi, 'CURRENT_TIMESTAMP')
     .replace(/([a-z_][a-z0-9_.]*)\s*=\s*(\$[0-9]+)\s+COLLATE\s+NOCASE/gi, 'LOWER($1) = LOWER($2)')
     .replace(/GROUP_CONCAT\(DISTINCT\s+([^)]+)\)/gi, "STRING_AGG(DISTINCT $1, ',')")
     .replace(/\bLIMIT\s+-1\b/gi, 'LIMIT ALL');
 }
 
-async function execute(client: Pool | PoolClient, statement: InStatement): Promise<ResultSet> {
+async function execute(client: PoolLike | PoolClientLike, statement: InStatement): Promise<ResultSet> {
   const { sql, args } = normalize(statement);
   const result = await client.query(postgresSql(sql), [...args]);
-  const rows = Array.isArray(result) ? [] : result.rows as Row[];
+  const rows = result.rows as Row[];
   const firstId = rows[0]?.id;
   const lastInsertRowid = typeof firstId === 'number' || typeof firstId === 'bigint'
     ? firstId
     : typeof firstId === 'string' && /^\d+$/.test(firstId) ? Number(firstId) : 0;
   return {
     rows,
-    rowsAffected: Array.isArray(result) ? 0 : (result.rowCount ?? 0),
+    rowsAffected: result.rowCount ?? 0,
     lastInsertRowid,
   };
 }
@@ -63,7 +79,7 @@ async function execute(client: Pool | PoolClient, statement: InStatement): Promi
 class PostgresTransaction implements Transaction {
   private finished = false;
 
-  constructor(private readonly client: PoolClient) {}
+  constructor(private readonly client: PoolClientLike) {}
 
   async execute(statement: InStatement): Promise<ResultSet> {
     if (this.finished) throw new Error('Transaction is already closed.');
@@ -109,7 +125,7 @@ class PostgresClient implements Client {
   readonly dialect = 'postgres' as const;
   private closed = false;
 
-  constructor(private readonly pool: Pool) {}
+  constructor(private readonly pool: PoolLike) {}
 
   private ensureOpen(): void {
     if (this.closed) throw new Error('Database client is closed.');
@@ -158,14 +174,22 @@ class PostgresClient implements Client {
   }
 }
 
+/** Wrap any pool-shaped object (used by the PGlite test harness). */
+export function createPostgresClientFromPool(pool: PoolLike): Client {
+  return new PostgresClient(pool);
+}
+
 export function createPostgresClient(connectionString: string): Client {
   if (!/^postgres(?:ql)?:\/\//i.test(connectionString)) {
     throw new Error('Connection string must be a PostgreSQL URL.');
   }
-  // Hyperdrive (in Workers) already pools connections, so we keep a small
-  // per-isolate pool. In Node.js (dev) this is the only pool.
+  // A small per-process pool; Render free instances have little memory.
   return new PostgresClient(new Pool({
     connectionString,
+    types: {
+      getTypeParser: ((oid: number, format?: string) =>
+        POSTGRES_NUMBER_PARSERS[oid] ?? pg.types.getTypeParser(oid, format as 'text')) as never,
+    },
     max: 5,
     idleTimeoutMillis: 10_000,
     connectionTimeoutMillis: 15_000,

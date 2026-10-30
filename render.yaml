@@ -3,7 +3,7 @@ services:
     name: utas-smart-academic-advising
     runtime: node
     plan: free
-    buildCommand: npm ci && npm run build
+    buildCommand: npm ci --include=dev && npm run build
     startCommand: npm start
     healthCheckPath: /api/health
     envVars:
@@ -12,6 +12,10 @@ services:
       - key: DATABASE_URL
         sync: false
       - key: APP_ORIGIN
+        sync: false
+      - key: TRUST_PROXY
+        value: "true"
+      - key: SEED_INITIAL_PASSWORD
         sync: false
       - key: GEMINI_API_KEY
         sync: false

@@ -14,6 +14,7 @@ import {
 import MessagesView from './MessagesView';
 import Markdown from './Markdown';
 import PageInfo from './PageInfo';
+import AiPrivacyNotice, { AiConsentWithdraw } from './AiPrivacyNotice';
 import { api, ApiError, isAbortError } from '../api';
 import { clampPercent, courseTitle, translateLevel, translateMajor } from '../utils';
 import type { TabId } from './Dashboard';
@@ -33,7 +34,7 @@ const Card: React.FC<{ title?: string; children: React.ReactNode; className?: st
   className = '',
 }) => (
   <section className={`bg-white rounded-xl border border-slate-200 p-5 sm:p-6 ${className}`}>
-    {title && <h3 className="text-base font-bold text-[#1A365D] mb-4 pb-3 border-b border-slate-100">{title}</h3>}
+    {title && <h2 className="text-base font-bold text-[#1A365D] mb-4 pb-3 border-b border-slate-100">{title}</h2>}
     {children}
   </section>
 );
@@ -63,6 +64,7 @@ export default function StudentDashboard({
   const [chatHistoryLoading, setChatHistoryLoading] = useState(true);
   const [isChatLoading, setIsChatLoading] = useState(false);
   const [chatError, setChatError] = useState('');
+  const [aiConsent, setAiConsent] = useState(Boolean(currentUser.aiConsent));
   const lastChatSendRef = useRef(0);
   const chatAbortRef = useRef<AbortController | null>(null);
   const chatMountedRef = useRef(true);
@@ -189,8 +191,13 @@ export default function StudentDashboard({
     const controller = new AbortController();
     chatAbortRef.current = controller;
     try {
-      const { reply } = await api.chat(message, controller.signal);
+      const { reply, dailyLimit } = await api.chat(message, controller.signal);
       if (!chatMountedRef.current || controller.signal.aborted) return;
+      if (dailyLimit) {
+        setChatError(ar
+          ? `وصلت إلى الحد اليومي (${dailyLimit} رسالة). تُعرض الإجابات المحلية فقط حتى الغد.`
+          : `Daily limit reached (${dailyLimit} messages). Only local answers are shown until tomorrow.`);
+      }
       setChatLog((prev) => [
         ...prev,
         { id: `${localId}-reply`, sender: 'system', text: reply },
@@ -216,7 +223,7 @@ export default function StudentDashboard({
   };
 
   if (loading) {
-    return <p className="text-center text-slate-500 py-10" role="status">{ar ? 'جارٍ تحميل بياناتك…' : 'Loading your records…'}</p>;
+    return <p className="text-center text-slate-600 py-10" role="status">{ar ? 'جارٍ تحميل بياناتك…' : 'Loading your records…'}</p>;
   }
   if (error || !profile || !advising || !transcript) {
     return (
@@ -237,7 +244,7 @@ export default function StudentDashboard({
     // -----------------------------------------------------------------------
     case 'overview': {
       const gpaTone =
-        profile.gpa >= 3.0 ? 'text-emerald-600' : profile.gpa >= 2.0 ? 'text-amber-600' : 'text-red-600';
+        profile.gpa >= 3.0 ? 'text-emerald-700' : profile.gpa >= 2.0 ? 'text-amber-700' : 'text-red-600';
 
       return (
         <div className="space-y-5">
@@ -272,7 +279,7 @@ export default function StudentDashboard({
 
           {advising.retakes.length > 0 && (
             <div className="bg-amber-50 border border-amber-200 p-4 rounded-xl flex items-start gap-3">
-              <RotateCcw className="text-amber-600 shrink-0 mt-0.5" size={20} />
+              <RotateCcw className="text-amber-700 shrink-0 mt-0.5" size={20} />
               <div>
                 <h4 className="text-amber-800 font-bold text-sm">
                   {ar ? 'مقررات يجب إعادتها' : 'Courses to repeat'}
@@ -286,19 +293,19 @@ export default function StudentDashboard({
 
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <Card>
-              <p className="text-xs text-slate-500 mb-1">{ar ? 'المعدل التراكمي' : 'Cumulative GPA'}</p>
+              <p className="text-xs text-slate-600 mb-1">{ar ? 'المعدل التراكمي' : 'Cumulative GPA'}</p>
               <p data-testid="student-overview-gpa" className={`text-2xl font-bold ${gpaTone}`}>{profile.gpa.toFixed(2)}</p>
             </Card>
             <Card>
-              <p className="text-xs text-slate-500 mb-1">{ar ? 'الساعات المنجزة' : 'Credits earned'}</p>
+              <p className="text-xs text-slate-600 mb-1">{ar ? 'الساعات المنجزة' : 'Credits earned'}</p>
               <p className="text-2xl font-bold text-[#1A365D]">{advising.completedCredits}</p>
             </Card>
             <Card>
-              <p className="text-xs text-slate-500 mb-1">{ar ? 'ساعات جارية' : 'In progress'}</p>
+              <p className="text-xs text-slate-600 mb-1">{ar ? 'ساعات جارية' : 'In progress'}</p>
               <p className="text-2xl font-bold text-[#1A365D]">{advising.inProgressCredits}</p>
             </Card>
             <Card>
-              <p className="text-xs text-slate-500 mb-1">{ar ? 'الفصل القادم' : 'Next term'}</p>
+              <p className="text-xs text-slate-600 mb-1">{ar ? 'الفصل القادم' : 'Next term'}</p>
               <p className="text-base font-bold text-[#1A365D] mt-1.5">{advising.nextTerm}</p>
             </Card>
           </div>
@@ -306,7 +313,7 @@ export default function StudentDashboard({
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
             <Card title={ar ? 'مقررات مقترحة للفصل القادم' : 'Recommended for next semester'}>
               {advising.recommended.length === 0 ? (
-                <p className="text-sm text-slate-500">
+                <p className="text-sm text-slate-600">
                   {ar ? 'لا توجد مقررات مقترحة حالياً.' : 'No recommendations available yet.'}
                 </p>
               ) : (
@@ -317,20 +324,20 @@ export default function StudentDashboard({
                       className="flex items-center gap-3 p-2.5 rounded-lg border border-slate-100 bg-slate-50/60"
                     >
                       {c.reason === 'retake' ? (
-                        <RotateCcw size={16} className="text-amber-600 shrink-0" />
+                        <RotateCcw size={16} className="text-amber-700 shrink-0" />
                       ) : (
-                        <CheckCircle2 size={16} className="text-emerald-600 shrink-0" />
+                        <CheckCircle2 size={16} className="text-emerald-700 shrink-0" />
                       )}
                       <span className="font-mono text-xs font-bold text-[#1A365D] shrink-0" dir="ltr">
                         {c.code}
                       </span>
                       <span className="text-sm text-slate-700 truncate flex-1">{courseTitle(c.code, c.title, language)}</span>
-                      <span className="text-xs text-slate-400 shrink-0">{c.credits}</span>
+                      <span className="text-xs text-slate-600 shrink-0">{c.credits}</span>
                     </li>
                   ))}
                 </ul>
               )}
-              <p className="text-xs text-slate-400 mt-4">
+              <p className="text-xs text-slate-600 mt-4">
                 {ar
                   ? `الحد الأقصى للعبء الدراسي: ${advising.creditCap} ساعة معتمدة.`
                   : `Credit cap for next semester: ${advising.creditCap}.`}
@@ -346,7 +353,7 @@ export default function StudentDashboard({
                     </div>
                     <div className="min-w-0">
                       <p className="font-semibold text-slate-800 truncate">{profile.advisor_name}</p>
-                      <p className="text-xs text-slate-500">{ar ? 'مرشد أكاديمي' : 'Academic Advisor'}</p>
+                      <p className="text-xs text-slate-600">{ar ? 'مرشد أكاديمي' : 'Academic Advisor'}</p>
                     </div>
                   </div>
 
@@ -381,7 +388,7 @@ export default function StudentDashboard({
                   </div>
                 </div>
               ) : (
-                <p className="text-sm text-slate-500">{ar ? 'لم يتم تعيين مرشد بعد.' : 'No advisor assigned yet.'}</p>
+                <p className="text-sm text-slate-600">{ar ? 'لم يتم تعيين مرشد بعد.' : 'No advisor assigned yet.'}</p>
               )}
             </Card>
           </div>
@@ -398,7 +405,7 @@ export default function StudentDashboard({
         <div className="space-y-5">
           <Card title={ar ? 'تطور المعدل التراكمي' : 'GPA progression'}>
             {history.length === 0 ? (
-              <p className="text-sm text-slate-500">{ar ? 'لا يوجد سجل بعد.' : 'No completed terms yet.'}</p>
+              <p className="text-sm text-slate-600">{ar ? 'لا يوجد سجل بعد.' : 'No completed terms yet.'}</p>
             ) : (
               <>
                 {/*
@@ -416,7 +423,7 @@ export default function StudentDashboard({
                       className="absolute inset-x-8 flex items-center gap-2"
                       style={{ bottom: `${(g / max) * 100}%` }}
                     >
-                      <span className="absolute -start-8 -translate-y-1/2 text-sm font-semibold text-slate-400 w-6 text-end">
+                      <span className="absolute -start-8 -translate-y-1/2 text-sm font-semibold text-slate-600 w-6 text-end">
                         {g.toFixed(1)}
                       </span>
                       <div
@@ -452,7 +459,7 @@ export default function StudentDashboard({
                 <div className="overflow-x-auto">
                   <table className="w-full text-sm">
                     <thead>
-                      <tr className="text-xs text-slate-500 bg-slate-50">
+                      <tr className="text-xs text-slate-600 bg-slate-50">
                         <th className="px-4 py-2.5 text-start font-semibold">{ar ? 'الفصل' : 'Term'}</th>
                         <th className="px-4 py-2.5 text-start font-semibold">{ar ? 'معدل الفصل' : 'Term GPA'}</th>
                         <th className="px-4 py-2.5 text-start font-semibold">{ar ? 'التراكمي' : 'Cumulative'}</th>
@@ -465,7 +472,7 @@ export default function StudentDashboard({
                           <td className="px-4 py-2.5 font-medium text-slate-700">{h.term}</td>
                           <td className="px-4 py-2.5">{h.termGpa.toFixed(2)}</td>
                           <td className="px-4 py-2.5 font-bold text-[#1A365D]">{h.cumulativeGpa.toFixed(2)}</td>
-                          <td className="px-4 py-2.5 text-slate-500">{h.credits}</td>
+                          <td className="px-4 py-2.5 text-slate-600">{h.credits}</td>
                         </tr>
                       ))}
                     </tbody>
@@ -479,7 +486,7 @@ export default function StudentDashboard({
             <div className="overflow-x-auto">
               <table className="w-full text-sm">
                 <thead>
-                  <tr className="text-xs text-slate-500 bg-slate-50">
+                  <tr className="text-xs text-slate-600 bg-slate-50">
                     <th className="px-4 py-2.5 text-start font-semibold">{ar ? 'الرمز' : 'Code'}</th>
                     <th className="px-4 py-2.5 text-start font-semibold">{ar ? 'المقرر' : 'Course'}</th>
                     <th className="px-4 py-2.5 text-start font-semibold">{ar ? 'الفصل' : 'Term'}</th>
@@ -493,7 +500,7 @@ export default function StudentDashboard({
                         {e.course_code}
                       </td>
                       <td className="px-4 py-2.5 text-slate-700">{courseTitle(e.course_code, e.title, language)}</td>
-                      <td className="px-4 py-2.5 text-slate-500 text-xs">{e.term}</td>
+                      <td className="px-4 py-2.5 text-slate-600 text-xs">{e.term}</td>
                       <td className="px-4 py-2.5">
                         {e.status === 'in_progress' ? (
                           <span className="text-xs px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 font-medium">
@@ -527,14 +534,14 @@ export default function StudentDashboard({
           <PageInfo page="schedule" language={language} />
           <Card title={ar ? `المقررات المسجّلة — ${term}` : `Current registration — ${term}`}>
             {current.length === 0 ? (
-              <p className="text-sm text-slate-500">
+              <p className="text-sm text-slate-600">
                 {ar ? 'لا توجد مقررات مسجّلة حالياً.' : 'No courses currently registered.'}
               </p>
             ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-sm">
                   <thead>
-                    <tr className="border-b border-slate-200 text-slate-500">
+                    <tr className="border-b border-slate-200 text-slate-600">
                       <th className="text-start py-2 px-3 font-semibold">{ar ? 'رمز المقرر' : 'Course'}</th>
                       <th className="text-start py-2 px-3 font-semibold">{ar ? 'اسم المقرر' : 'Title'}</th>
                       <th className="text-start py-2 px-3 font-semibold">{ar ? 'الساعات' : 'Credits'}</th>
@@ -578,20 +585,20 @@ export default function StudentDashboard({
           <Card>
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div>
-                <h3 className="text-lg font-bold text-[#1A365D]">{ar ? 'الخطة الدراسية' : 'Study plan'}</h3>
+                <h2 className="text-lg font-bold text-[#1A365D]">{ar ? 'الخطة الدراسية' : 'Study plan'}</h2>
                 <p className="text-sm text-slate-600 mt-0.5">
                   {ar ? 'خطتك الدراسية: ' : 'Your study plan: '}
                   <span className="font-medium text-slate-800">{profile.name}</span>
                   {' · '}
                   <span className="font-mono text-xs" dir="ltr">{profile.id}</span>
                 </p>
-                <p className="text-sm text-slate-500 mt-0.5">
+                <p className="text-sm text-slate-600 mt-0.5">
                   {translateMajor(profile.major, language)} · {translateLevel(profile.level, language)}
                 </p>
               </div>
               <div className="text-end">
                 <p className="text-2xl font-bold text-[#1A365D]">{pct}%</p>
-                <p className="text-xs text-slate-500">
+                <p className="text-xs text-slate-600">
                   {advising.planCompletedCredits} / {totalCredits} {ar ? 'ساعة' : 'credits'}
                 </p>
               </div>
@@ -629,16 +636,16 @@ export default function StudentDashboard({
                         <span className="font-mono text-xs font-bold text-[#1A365D]" dir="ltr">
                           {r.code}
                         </span>
-                        {done && <CheckCircle2 size={15} className="text-emerald-600 shrink-0" />}
+                        {done && <CheckCircle2 size={15} className="text-emerald-700 shrink-0" />}
                         {active && <TrendingUp size={15} className="text-blue-600 shrink-0" />}
                       </div>
                       <p className="text-sm text-slate-700 mt-1.5 leading-snug">{courseTitle(r.code, r.title, language)}</p>
-                      <div className="flex items-center justify-between mt-3 pt-2.5 border-t border-slate-100 text-xs text-slate-500">
+                      <div className="flex items-center justify-between mt-3 pt-2.5 border-t border-slate-100 text-xs text-slate-600">
                         <span>
                           {ar ? 'فصل' : 'Sem'} {r.semester}
                         </span>
                         {done && r.grade && <span className="font-bold text-emerald-700">{r.grade}</span>}
-                        {r.is_elective === 1 && <span className="text-slate-400">{ar ? 'اختياري' : 'Elective'}</span>}
+                        {r.is_elective === 1 && <span className="text-slate-600">{ar ? 'اختياري' : 'Elective'}</span>}
                       </div>
                     </div>
                   );
@@ -652,13 +659,13 @@ export default function StudentDashboard({
               <ul className="space-y-2">
                 {advising.blocked.map((c) => (
                   <li key={c.code} className="flex items-start gap-3 text-sm p-2.5 rounded-lg bg-slate-50">
-                    <Lock size={15} className="text-slate-400 shrink-0 mt-0.5" />
+                    <Lock size={15} className="text-slate-600 shrink-0 mt-0.5" />
                     <div className="min-w-0">
                       <span className="font-mono text-xs font-bold text-[#1A365D]" dir="ltr">
                         {c.code}
                       </span>
                       <span className="text-slate-700"> — {courseTitle(c.code, c.title, language)}</span>
-                      <p className="text-xs text-slate-500 mt-0.5">
+                      <p className="text-xs text-slate-600 mt-0.5">
                         {ar ? 'يتطلب: ' : 'Requires: '}
                         <span dir="ltr">{c.blockedBy.join(', ')}</span>
                       </p>
@@ -684,7 +691,7 @@ export default function StudentDashboard({
               </p>
             </div>
             {!books && !booksError && (
-              <p className="text-sm text-slate-500" role="status">
+              <p className="text-sm text-slate-600" role="status">
                 {ar ? 'جارٍ تحميل المصادر…' : 'Loading resources…'}
               </p>
             )}
@@ -713,7 +720,7 @@ export default function StudentDashboard({
                   <div className="min-w-0 flex-1 flex flex-col justify-between">
                     <div>
                       <h4 className="font-semibold text-[#1A365D] leading-snug group-hover:text-blue-700 transition-colors">{book.title}</h4>
-                      <p className="text-sm text-slate-500 mt-0.5">{book.author}</p>
+                      <p className="text-sm text-slate-600 mt-0.5">{book.author}</p>
                     </div>
                     <div>
                       <span className={`text-xs mt-2 inline-block px-2.5 py-1 rounded-md font-medium ${book.color}`}>
@@ -731,6 +738,7 @@ export default function StudentDashboard({
 
     // -----------------------------------------------------------------------
     case 'ai':
+      if (!aiConsent) return <AiPrivacyNotice language={language} onAccepted={() => setAiConsent(true)} />;
       return (
         <div className="bg-white rounded-xl border border-slate-200 flex-1 flex flex-col min-h-0 overflow-hidden">
           <div className="p-4 border-b border-slate-200 bg-slate-50 flex items-center gap-3 shrink-0">
@@ -738,10 +746,10 @@ export default function StudentDashboard({
               <Bot size={18} />
             </div>
             <div>
-              <h3 className="font-bold text-[#1A365D] text-sm">
+              <h2 className="font-bold text-[#1A365D] text-sm">
                 {ar ? 'المستشار الأكاديمي الذكي' : 'AI Academic Advisor'}
-              </h3>
-              <p className="text-xs text-slate-500">
+              </h2>
+              <p className="text-xs text-slate-600">
                 {ar ? 'يرى سجلك الأكاديمي فقط' : 'Sees only your own academic record'}
               </p>
             </div>
@@ -763,7 +771,7 @@ export default function StudentDashboard({
               </div>
             </div>
             {chatHistoryLoading && (
-              <p className="text-center text-xs text-slate-500" role="status">
+              <p className="text-center text-xs text-slate-600" role="status">
                 {ar ? 'جارٍ تحميل المحادثة السابقة…' : 'Loading previous conversation…'}
               </p>
             )}
@@ -824,6 +832,7 @@ export default function StudentDashboard({
               <Send size={16} className="rtl:-scale-x-100" />
             </button>
           </form>
+          <AiConsentWithdraw language={language} onWithdrawn={() => { setAiConsent(false); setChatLog([]); }} />
         </div>
       );
 

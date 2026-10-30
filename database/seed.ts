@@ -16,6 +16,8 @@ import { createClient, type Client } from './sqlite.js';
 import { gradesForTarget } from '../server/academic.js';
 import { loadEnvironment } from '../scripts/load-env.mjs';
 import { assertDatasetIntegrity } from './integrity.js';
+import { planInitialCredentials } from './credentials.js';
+import { SQLITE_SCHEMA_VERSION } from './migrate.js';
 import { localDatabaseUrl, resolveDatabasePath } from './path.js';
 import { acquireDatabaseRuntimeLock } from './runtime-lock.js';
 import {
@@ -41,17 +43,6 @@ loadEnvironment();
 const DB_FILE = resolveDatabasePath();
 const DIRECT_BUILD = process.env.SAS_INTERNAL_DIRECT_SEED === '1';
 const INITIAL_PRODUCTION_SEED = process.env.SAS_INTERNAL_PRODUCTION_INITIAL_SEED === '1';
-const INTERNAL_TEST_PASSWORD_HASH = process.env.SAS_INTERNAL_TEST_PASSWORD_HASH?.trim();
-const SCRYPT_HASH = /^scrypt\$[0-9a-f]{32}\$[0-9a-f]{128}$/i;
-
-if (INTERNAL_TEST_PASSWORD_HASH && process.env.NODE_ENV !== 'test') {
-  throw new Error('SAS_INTERNAL_TEST_PASSWORD_HASH is accepted only when NODE_ENV=test.');
-}
-if (INTERNAL_TEST_PASSWORD_HASH && !SCRYPT_HASH.test(INTERNAL_TEST_PASSWORD_HASH)) {
-  throw new Error('SAS_INTERNAL_TEST_PASSWORD_HASH must be a valid salted scrypt hash.');
-}
-const credentialMode = INTERNAL_TEST_PASSWORD_HASH ? 'test-fixture-scrypt' : 'official-pdf-scrypt';
-const credentialHash = (officialHash: string) => INTERNAL_TEST_PASSWORD_HASH ?? officialHash;
 
 if (process.env.NODE_ENV === 'production' && !DIRECT_BUILD) {
   if (!INITIAL_PRODUCTION_SEED || fs.existsSync(DB_FILE)) {
@@ -187,13 +178,19 @@ async function publishDatabase(stagingPath: string, targetPath: string): Promise
 export async function populateDatabase(
   db: Pick<Client, 'execute' | 'batch'>,
   gaps: Gap[],
-  schemaVersion = '6',
+  schemaVersion = SQLITE_SCHEMA_VERSION,
+  credentialsDirectory?: string,
 ): Promise<void> {
+  const credentials = await planInitialCredentials([...STAFF, ...STUDENTS].map((person) => person.id), credentialsDirectory);
+  const credentialColumns = (id: string) => [credentials.hashes.get(id) as string, credentials.mustChangePassword ? 1 : 0];
   await db.execute({ sql: "INSERT INTO app_metadata (key, value) VALUES ('schema_version', ?)", args: [schemaVersion] });
   await db.execute({
     sql: "INSERT INTO app_metadata (key, value) VALUES ('credential_mode', ?)",
-    args: [credentialMode],
+    args: [credentials.mode],
   });
+  if (credentials.generatedFile) {
+    console.log(`Temporary passwords for the ${credentials.hashes.size} initial accounts were written to ${path.basename(credentials.generatedFile)} (git-ignored). Read it, then delete it.`);
+  }
 
   // -- Majors ---------------------------------------------------------------
   for (const m of MAJORS) {
@@ -275,9 +272,9 @@ export async function populateDatabase(
   // -- Staff ----------------------------------------------------------------
   for (const s of STAFF) {
     await db.execute({
-      sql: `INSERT INTO users (id, name, email, phone, department, role, password_hash)
-            VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      args: [s.id, s.name, s.email, s.phone, s.department, s.role, credentialHash(s.passwordHash)],
+      sql: `INSERT INTO users (id, name, email, phone, department, role, password_hash, must_change_password)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      args: [s.id, s.name, s.email, s.phone, s.department, s.role, ...credentialColumns(s.id)],
     });
   }
 
@@ -293,9 +290,9 @@ export async function populateDatabase(
     }
 
     await db.execute({
-      sql: `INSERT INTO users (id, name, email, phone, department, role, password_hash)
-            VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      args: [st.id, st.name, st.email, st.phone, 'Information Technology', 'Student', credentialHash(st.passwordHash)],
+      sql: `INSERT INTO users (id, name, email, phone, department, role, password_hash, must_change_password)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      args: [st.id, st.name, st.email, st.phone, 'Information Technology', 'Student', ...credentialColumns(st.id)],
     });
     await db.execute({
       sql: 'INSERT INTO students (id, major, level, gpa, advisor_id) VALUES (?, ?, ?, ?, ?)',
@@ -415,7 +412,7 @@ async function build(): Promise<Gap[]> {
   let completed = false;
   try {
     await db.executeMultiple(fs.readFileSync(path.resolve('database/schema.sql'), 'utf-8'));
-    await populateDatabase(db, gaps);
+    await populateDatabase(db, gaps, SQLITE_SCHEMA_VERSION, path.dirname(DB_FILE));
     db.close();
     databaseClosed = true;
     completed = true;

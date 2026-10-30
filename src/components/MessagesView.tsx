@@ -210,7 +210,7 @@ export default function MessagesView({ currentUser, language }: MessagesViewProp
   const selected = contacts.find((c) => c.id === selectedId);
 
   if (loading) {
-    return <p className="text-slate-500 text-center py-10" role="status">{language === 'ar' ? 'جارٍ التحميل…' : 'Loading…'}</p>;
+    return <p className="text-slate-600 text-center py-10" role="status">{language === 'ar' ? 'جارٍ التحميل…' : 'Loading…'}</p>;
   }
 
   if (contacts.length === 0) {
@@ -234,7 +234,7 @@ export default function MessagesView({ currentUser, language }: MessagesViewProp
         <p className="text-slate-600 font-medium">
           {language === 'ar' ? 'لا يوجد مراسلون متاحون.' : 'No one to message yet.'}
         </p>
-        <p className="text-sm text-slate-500 mt-1">
+        <p className="text-sm text-slate-600 mt-1">
           {currentUser.role === 'Student'
             ? language === 'ar'
               ? 'لم يتم تعيين مرشد أكاديمي لحسابك بعد.'
@@ -250,7 +250,7 @@ export default function MessagesView({ currentUser, language }: MessagesViewProp
   return (
     <div className="bg-white rounded-xl border border-slate-200 flex-1 flex flex-col min-h-0 overflow-hidden">
       <div className="p-4 border-b border-slate-200 bg-slate-50 flex items-center justify-between gap-3 shrink-0">
-        <h3 className="font-bold text-[#1A365D]">{language === 'ar' ? 'المراسلات' : 'Messages'}</h3>
+        <h2 className="font-bold text-[#1A365D]">{language === 'ar' ? 'المراسلات' : 'Messages'}</h2>
 
         {contacts.length === 1 ? (
           <span className="text-sm font-medium text-slate-700 bg-white px-3 py-1.5 rounded-lg border border-slate-200">
@@ -295,11 +295,11 @@ export default function MessagesView({ currentUser, language }: MessagesViewProp
         aria-label={language === 'ar' ? 'سجل المحادثة' : 'Conversation history'}
       >
         {conversationLoading ? (
-          <p className="text-center text-slate-500 text-sm mt-10" role="status">
+          <p className="text-center text-slate-600 text-sm mt-10" role="status">
             {language === 'ar' ? 'جارٍ تحميل المحادثة…' : 'Loading conversation…'}
           </p>
         ) : messages.length === 0 ? (
-          <p className="text-center text-slate-500 text-sm mt-10">
+          <p className="text-center text-slate-600 text-sm mt-10">
             {language === 'ar' ? 'لا توجد رسائل بعد.' : 'No messages yet.'}
           </p>
         ) : (
@@ -316,7 +316,7 @@ export default function MessagesView({ currentUser, language }: MessagesViewProp
                 >
                   {/* React escapes this, so message content cannot inject markup. */}
                   {msg.content}
-                  <div className={`text-[10px] mt-1 ${mine ? 'text-blue-200' : 'text-slate-400'}`}>
+                  <div className={`text-xs mt-1 ${mine ? 'text-blue-200' : 'text-slate-600'}`}>
                     {formatDateTime(msg.created_at, language)}
                   </div>
                 </div>

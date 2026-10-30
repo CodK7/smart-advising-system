@@ -1,152 +1,120 @@
 # Codk7 — UTAS Smart Academic Advising System
 
-A bilingual React, TypeScript, Hono, and PostgreSQL academic-advising application for UTAS Nizwa. Authentication, authorization, sessions, academic records, messaging, advisor notes, settings, and AI context are enforced on the backend. It can be deployed to **Cloudflare Pages** with the API mounted as a Pages Function at `/api/*` and the existing PostgreSQL database (Neon or any hosted provider) accessed via **Cloudflare Hyperdrive**.
+A bilingual (Arabic/English) React, TypeScript, Hono and SQL academic-advising portal for UTAS Nizwa. Authentication, authorization, sessions, academic records, messaging, advisor notes, settings and AI context are enforced on the backend. It runs as one Node.js web service (deployed on **Render**) that serves the built React app and the API under `/api/*`.
+
+The repository contains **synthetic data only**: invented names, IDs and e-mail addresses in `database/dataset.ts`, so no real student or staff record is stored in source control.
 
 ## Requirements
 
-- Node.js 22.13 or newer
-- npm
-- A Cloudflare account (for deployment)
-- A PostgreSQL database (Neon, Supabase, RDS, or self-hosted) — the existing Neon database continues to work without changes
+- Node.js 22.13 or newer, npm
+- Production: a PostgreSQL database (for example Neon) reachable through `DATABASE_URL`
+- Development: nothing else; a local SQLite file is created automatically
 
-## Install and run
+## Install and run (development)
 
 ```bash
 npm ci
-npm run build
-npm run cf:dev      # Cloudflare Workers local dev (recommended)
-# or
-npm run dev:node    # Node.js local dev (Hono + @hono/node-server)
-# or
-npm run dev:frontend # Vite dev server with HMR (proxies /api to wrangler dev)
+npm run dev
 ```
 
-Open `http://localhost:5173` (Vite) or `http://localhost:8787` (Wrangler). Do not open `index.html` directly; the application requires its backend API.
+`npm run dev` starts the API (Node + SQLite, port 3001) and the Vite dev server with hot reload (port 5173) together. Open `http://localhost:5173`; Vite proxies `/api` to the API, so the browser sees one origin. The first run builds `database.sqlite` and writes the initial passwords of the 16 seeded accounts to `initial-credentials.local.txt` (git-ignored). Read it, sign in, and delete it. Every account must change its password at first sign-in.
 
-The official login PDF is the only source of truth for accounts and credentials. The database seed contains exactly:
+Do not open `index.html` directly; the application requires its backend API.
 
-- 1 System Admin
-- 1 Registrar Admin
-- 1 Student Affairs Admin
-- 5 Advisors
-- 8 Students
+## Accounts and credentials
 
-Passwords are stored only as salted scrypt hashes. The application does not display credentials in the UI or documentation.
+The seed creates 1 System Admin, 1 Registrar Admin, 1 Student Affairs Admin, 5 Advisors and 8 Students.
+
+- **Identity and credentials are separate.** An account's `id`, `name`, `email` and `role` are immutable at runtime (database triggers enforce it). Its password is a credential and can change.
+- **No credentials are stored in source.** Initial passwords are produced when the database is created: from `SEED_INITIAL_PASSWORD` (minimum 12 characters, letter + digit + symbol) or, in development when it is empty, random per-account passwords written to `initial-credentials.local.txt`. In production `SEED_INITIAL_PASSWORD` is required.
+- **Forced change at first sign-in.** Until the password is changed, the session can only read `/api/me` and change the password.
+- **Password change** always requires the current password and ends the account's other sessions.
+- **Admin reset (System Admin).** Generates a random temporary password, shown once in the response, and forces a change.
+- **Disable instead of delete.** A System Admin can disable and re-enable accounts (never the last active System Admin, never their own account). A disabled account cannot sign in and its sessions stop working.
+- Passwords are stored as salted scrypt hashes (N = 2^17 by default). Older, cheaper hashes still verify.
+- Failed sign-ins are answered after an escalating delay (the first few are free); there is no hard lock, so someone else's guesses cannot lock a user out.
 
 ## Roles and authorization
 
-- **System Admin:** system settings, institution-wide records, official-account oversight (read-only identity), and administrative reporting.
-- **Registrar Admin:** student academic-record workflows, curriculum data, advisor assignments, and read-only access to the official staff roster.
-- **Student Affairs Admin:** institution statistics and student-affairs views without system-setting, staff-roster, or academic-record mutation access.
-- **Advisor:** only assigned students, advising notes, permitted academic information, and messages.
-- **Student:** only the signed-in student's own academic information, assigned-advisor communication, and permitted self-service actions.
+- **System Admin:** system settings, account administration, audit log, institution-wide records and reporting.
+- **Registrar Admin:** student academic-record workflows, curriculum data, advisor assignments, read-only staff roster.
+- **Student Affairs Admin:** institution statistics and student-affairs views without settings, staff-roster or record-mutation access.
+- **Advisor:** only assigned students, advising notes, permitted academic information and messages.
+- **Student:** only the signed-in student's own academic information, assigned-advisor communication and self-service actions.
 
-Authorization is checked on the backend for every protected route. Client-side navigation is not treated as a security boundary.
+Authorization is checked on the backend for every protected route. Client-side navigation is not a security boundary.
 
-### Official account immutability
+## Audit log and AI privacy
 
-The 16 PDF-defined identities are immutable at runtime: IDs, names, emails, roles, and accounts cannot be changed or deleted through the API, and password rotation is intentionally not exposed. The server validates the complete official account set at startup. Academic records such as major, level, and advisor assignment are separate and may be changed only by System Admin or Registrar Admin.
-
-## Mock behavior
-
-There is no automatic Mock Mode. When the backend cannot be reached, the frontend displays a server connection error. It never silently substitutes mock users or mock data.
+- **Audit log.** Sensitive operations (sign-ins, password changes/resets, account enable/disable, settings, student record and advisor changes, AI consent) write a row to the append-only `audit_log` table inside the same transaction as the change. A System Admin can read it at `GET /api/admin/audit` and in the System Admin overview. Passwords and message text are never recorded. Failed sign-ins are throttled and logged to the server console, not to the table.
+- **AI assistant.** The assistant needs explicit consent: the question and a summary of the academic data available to the account are sent to Google Gemini. Consent can be withdrawn at any time, which also deletes the user's stored conversations. Conversations are deleted automatically after 90 days (hourly in-process job), and each user is limited to 40 AI requests per UTC day (beyond that the local fallback answers without calling Gemini).
 
 ## Environment
 
-### Local development (`.env.local`)
+Copy `.env.example` to `.env.local` for development overrides. Production and tests intentionally ignore `.env.local`.
 
-Copy `.env.example` to `.env.local` for development overrides. Production intentionally ignores `.env.local`; provide production values through Cloudflare's bindings and secrets.
+| Variable | Purpose |
+|---|---|
+| `NODE_ENV` | `production` enables Secure cookies, HSTS and the trusted-origin check |
+| `DATABASE_URL` | PostgreSQL connection string; when empty, SQLite is used (development only) |
+| `DATABASE_PATH` | SQLite file for development (`.db`, `.sqlite`, `.sqlite3`) |
+| `APP_ORIGIN` | Required in production: the exact public HTTPS origin, used for the same-origin CSRF check |
+| `SEED_INITIAL_PASSWORD` | Initial password for seeded accounts (required to seed in production) |
+| `TRUST_PROXY` | `true` behind Render's proxy so the client IP is read from `X-Forwarded-For`; `TRUSTED_PROXY_HOPS` sets the number of trusted proxies (default 1) |
+| `GEMINI_API_KEY`, `GEMINI_MODEL` | Optional AI; the local fallback answers when the key is empty |
+| `KEEPALIVE_URL` | Optional self-ping for free instances |
+| `PORT` | Port to listen on (Render sets it) |
 
-```env
-# Empty for local Node.js dev (uses SQLite). For Cloudflare dev, wrangler.toml
-# controls bindings directly; DATABASE_URL is used by the Node.js entry point.
-DATABASE_URL=
-GEMINI_API_KEY=
-GEMINI_MODEL=gemini-3.6-flash
-APP_ORIGIN=http://127.0.0.1:5173
-```
-
-### Cloudflare Pages (production)
-
-- `HYPERDRIVE` binding → the PostgreSQL Hyperdrive configuration used by the Pages Function
-- `GEMINI_API_KEY` → optional secret; add it under Pages **Settings → Environment variables** as an encrypted/secret variable
-- `GEMINI_MODEL` → optional variable; defaults to `gemini-3.6-flash`
-- `APP_ORIGIN` → required in production; set it to the exact deployed HTTPS origin, for example `https://your-project.pages.dev`
-- `NODE_ENV=production` → set this for the Production environment
-
-Use `npm run build` as the Pages build command and `dist` as the build output directory. The `functions/api/[[path]].ts` file is discovered automatically by Pages and forwards every `/api/*` request to Hono. Add the Hyperdrive binding in the Pages project dashboard (or the Pages Wrangler configuration) and redeploy after changing bindings or variables.
-
-Never place secrets in variables prefixed with `VITE_`, because Vite exposes those values to browser code.
+Never put secrets in variables prefixed with `VITE_`; Vite exposes those to browser code.
 
 ## Commands
 
 | Command | Purpose |
 |---|---|
-| `npm run cf:dev` | Run the Worker locally with Wrangler (recommended) |
-| `npm run dev:node` | Run the Hono app directly in Node.js |
-| `npm run dev:frontend` | Run the Vite dev server with HMR (proxy `/api` to Wrangler) |
-| `npm run build` | Create the production frontend bundle in `dist/` |
-| `npm run cf:deploy` | Deploy to Cloudflare Workers |
-| `npm run db:reset` | Rebuild the local SQLite database from the checked official-roster transcription |
-| `npm run db:reset:postgres` | Seed an empty PostgreSQL database (refuses to overwrite existing data) |
-| `npm run db:verify` | Verify schema, official users, password hashes, roles, and relationships |
-| `npm run typecheck` | Run strict TypeScript checks |
-| `npm run lint` | Run ESLint, React Hooks, and JSX accessibility rules |
-| `npm run test:unit` | Run unit and component tests |
+| `npm run dev` | API + Vite together (SQLite) |
+| `npm run build` | Production frontend bundle in `dist/` |
+| `npm start` | Production server (serves `dist/` and `/api`) |
+| `npm run db:ensure` | Create the database if missing, or migrate it in place |
+| `npm run db:migrate` | Apply pending migrations (SQLite is backed up first) |
+| `npm run db:reset` | Rebuild the local SQLite database |
+| `npm run db:reset:postgres` | Seed an empty PostgreSQL database (refuses to overwrite) |
+| `npm run db:verify` | Verify schema, accounts, roles and relationships |
+| `npm run typecheck` / `npm run lint` | Strict TypeScript / ESLint with accessibility rules |
+| `npm run test:unit` | Unit and component tests |
 | `npm run test:db` | Seed and verify an isolated database |
-| `npm run test:api` | Run isolated authentication and authorization integration tests |
-| `npm test` | Run the main automated quality gate |
+| `npm run test:api` | API integration suite on SQLite |
+| `npm run test:api:postgres` | The same suite on PostgreSQL (in-process PGlite) |
+| `npm run test:dev` | Smoke test of `npm run dev` |
+| `npm test` | Main quality gate |
 
-Test databases are created in temporary directories and do not replace the workspace database.
+Test databases live in temporary directories and never touch the workspace database.
 
-## Production deployment (Cloudflare Pages)
+## Deployment (Render)
 
-1. Run `npm ci` and `npm test` locally.
-2. In the Pages project, set the build command to `npm run build` and the output directory to `dist`.
-3. Create a Hyperdrive instance pointing to your PostgreSQL database:
-   ```bash
-   npx wrangler hyperdrive create utas-db --connection-string="postgres://user:pass@host:port/db"
-   ```
-   Note the returned Hyperdrive ID for the Pages binding setup.
-4. In Pages **Settings → Bindings**, add the Hyperdrive binding with the name `HYPERDRIVE`.
-5. In Pages **Settings → Environment variables**, set `APP_ORIGIN`, `NODE_ENV`, and the optional Gemini variables for both Preview and Production as needed.
-6. Redeploy the Pages project.
+`render.yaml` describes one Node web service. Settings:
 
-Pages serves the React assets from `dist/` and the Pages Function serves Hono at `/api/*`. The frontend already calls same-origin relative paths such as `/api/health`, so no `VITE_API_URL` is required.
+- Build command `npm ci --include=dev && npm run build`; start command `npm start`; health check `/api/health`.
+- `NODE_ENV=production`, `APP_ORIGIN` (the exact `https://…onrender.com` URL), `TRUST_PROXY=true`.
+- `DATABASE_URL`: a PostgreSQL database. Render's filesystem is ephemeral, so SQLite is not suitable.
+- `SEED_INITIAL_PASSWORD`: the initial password for a first-time seed (min. 12 characters). Remove it afterwards.
+- `GEMINI_API_KEY`: optional.
+
+First deployment: with `DATABASE_URL` and `SEED_INITIAL_PASSWORD` set in your shell, run `npm run db:ensure` once. It creates the schema and seeds the accounts. Later schema versions are applied by running `npm run db:migrate` (or `db:ensure`) against the database before deploying the new release. The server never changes the schema on its own.
+
+The server fails closed: in production it exits with status 1 when the database is missing, out of date or was not created by the setup procedure.
 
 ### Architecture
 
-- **Backend**: Hono on Cloudflare Pages Functions (`functions/api/[[path]].ts` → `server.ts`)
-- **Database**: PostgreSQL on Neon (or any provider) via Cloudflare Hyperdrive
-- **Frontend**: React 19 + Vite 6 + Tailwind CSS 4, built to `dist/` and served as static assets
-- **Sessions**: HTTP-only `Secure` cookies; session data stored in the `sessions` table
-- **AI**: Google Gemini with a local fallback engine
-- **Cron**: Hourly session purge via `[triggers] crons`
+- **Backend:** Hono on `@hono/node-server`; security headers and a 64 KB request-body limit apply to every route.
+- **Database:** PostgreSQL in production, SQLite in development, behind one small adapter. Grades and GPA are `NUMERIC(3,2)` on PostgreSQL.
+- **Frontend:** React 19, Vite 6, Tailwind CSS 4, built to `dist/`.
+- **Sessions:** HTTP-only, `SameSite=Strict`, `Secure` in production; stored hashed in the `sessions` table.
+- **AI:** Google Gemini with a local fallback engine.
 
-### Data safety
+### Database versions
 
-- The existing PostgreSQL schema and data are **never modified or overwritten** by the Worker.
-- The database adapter is read/write; the application does not run any DDL on startup.
-- Production refuses to start if the schema version is out of date; explicit migrations are required.
+SQLite schema version 8 and PostgreSQL schema version 9. Migrations are forward-only and additive (`database/migrate.ts`). Migrating an older database forces a password change for accounts that predate the credential split.
 
 ## Source-data limitations
 
-The project does not invent academic facts missing or conflicting in the supplied source dataset. Known curriculum gaps and conflicts are recorded in `database/dataset.ts` and reported by the database seeder and verifier.
-
-See `VERIFICATION.md` for the checks run on the delivered archive.
-
-## Render deployment
-
-The repository includes `render.yaml` for a Node.js Web Service. Use PostgreSQL through `DATABASE_URL`; the local SQLite fallback is intended for development only because Render's filesystem is ephemeral unless a persistent disk is attached.
-
-Required Render settings:
-
-- Build command: `npm ci && npm run build`
-- Start command: `npm start`
-- Health check path: `/api/health`
-- `NODE_ENV=production`
-- `APP_ORIGIN`: the exact HTTPS service URL, such as `https://your-service.onrender.com`
-- `DATABASE_URL`: a PostgreSQL database initialized with the PostgreSQL schema and official seed/verification workflow
-- `GEMINI_API_KEY`: optional; the local advisor fallback remains available when it is empty
-
-The server uses Render's `PORT` and listens on `0.0.0.0`.
+The project does not invent academic facts missing or conflicting in the supplied source dataset. Known curriculum gaps and conflicts are recorded in `database/dataset.ts` and reported by the seeder and verifier. See `VERIFICATION.md` for the checks.

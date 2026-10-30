@@ -32,6 +32,31 @@ export interface User {
   phone?: string | null;
   department: string;
   role: Role;
+  /** True until the user replaces an issued (initial or reset) password. */
+  mustChangePassword?: boolean;
+  /** True once the user accepted the AI privacy notice. */
+  aiConsent?: boolean;
+}
+
+/** One row of the System Admin audit log. */
+export interface AuditEntry {
+  id: number;
+  createdAt: string;
+  actorId: string | null;
+  action: string;
+  targetId: string | null;
+  ip: string | null;
+  detail: string | null;
+}
+
+/** A row of the System Admin account list. */
+export interface ManagedAccount {
+  id: string;
+  name: string;
+  email: string;
+  role: Role;
+  isActive: boolean;
+  mustChangePassword: boolean;
 }
 
 /** A student's academic profile, from /api/student/:id/profile. */

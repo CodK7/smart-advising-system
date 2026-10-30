@@ -146,7 +146,7 @@ export default function LoginPortal({ onAuthenticated, language }: LoginPortalPr
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-slate-50 p-4">
+    <main className="min-h-screen flex items-center justify-center bg-slate-50 p-4">
       <div className="w-full max-w-md">
         <div className="bg-white rounded-2xl shadow-sm border border-slate-200 p-8">
           <div className="text-center mb-8">
@@ -154,7 +154,7 @@ export default function LoginPortal({ onAuthenticated, language }: LoginPortalPr
               <GraduationCap size={24} />
             </div>
             <h1 className="text-lg font-bold text-[#1A365D] leading-snug">{t.university}</h1>
-            <p className="text-slate-500 mt-1">{t.system}</p>
+            <p className="text-slate-600 mt-1">{t.system}</p>
           </div>
 
           {error && (
@@ -219,7 +219,7 @@ export default function LoginPortal({ onAuthenticated, language }: LoginPortalPr
               />
             </div>
 
-            <p className="text-xs text-slate-500 mb-6 leading-relaxed">{t.hint}</p>
+            <p className="text-xs text-slate-600 mb-6 leading-relaxed">{t.hint}</p>
 
             <button
               type="submit"
@@ -232,6 +232,6 @@ export default function LoginPortal({ onAuthenticated, language }: LoginPortalPr
         </div>
 
       </div>
-    </div>
+    </main>
   );
 }

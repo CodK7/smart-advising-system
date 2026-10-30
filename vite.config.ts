@@ -17,12 +17,13 @@ export default defineConfig(() => {
       host: 'localhost',
       port: 5173,
       strictPort: true,
-      // For Workers dev (wrangler dev), proxy /api requests to the Worker.
-      // Run `wrangler dev` (default port 8787) in one terminal and `vite` in another.
+      // `npm run dev` starts the API on 3001 and proxies /api to it. The Host
+      // header is kept (changeOrigin: false) so the browser's Origin
+      // (http://localhost:5173) matches the API's same-origin check.
       proxy: {
         '/api': {
-          target: 'http://127.0.0.1:8787',
-          changeOrigin: true,
+          target: 'http://127.0.0.1:3001',
+          changeOrigin: false,
         },
       },
     },

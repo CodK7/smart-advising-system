@@ -16,6 +16,8 @@ function run(scriptPath) {
     cwd: projectRoot,
     env: {
       ...process.env,
+      SEED_INITIAL_PASSWORD: 'Test-Setup-Password-2026!',
+      SCRYPT_LOG_N: '14',
       DATABASE_PATH: databasePath,
       NODE_ENV: 'test',
     },

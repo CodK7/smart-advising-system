@@ -23,9 +23,9 @@ vi.mock('../src/api', async (importOriginal) => {
 });
 
 const student: User = {
-  id: 'S26s3216',
-  name: 'Azaa Hamed',
-  email: '26s3216@utas.edu.om',
+  id: 'STU00001',
+  name: 'Test User',
+  email: 'stu00001@example.test',
   department: 'Information Technology',
   role: 'Student',
 };
@@ -54,10 +54,10 @@ describe('safe browser state and message rendering', () => {
   });
 
   it('renders untrusted message text without creating executable markup', async () => {
-    vi.mocked(api.contacts).mockResolvedValue([{ id: '82e29746', name: 'Maha Alazri', email: '82e29746@utas.edu.om', department: 'IT', role: 'Advisor' }]);
+    vi.mocked(api.contacts).mockResolvedValue([{ id: 'STF00004', name: 'مرشد 1', email: 'stf00004@example.test', department: 'IT', role: 'Advisor' }]);
     vi.mocked(api.messages).mockResolvedValue([{
       id: 1,
-      sender_id: '82e29746',
+      sender_id: 'STF00004',
       receiver_id: student.id,
       content: '<img src=x onerror=alert(1)>',
       created_at: '2026-01-01 10:00:00',
@@ -95,20 +95,20 @@ describe('safe browser state and message rendering', () => {
       resolveSecond = resolve;
     });
     vi.mocked(api.contacts).mockResolvedValue([
-      { id: '82e29746', name: 'Maha Alazri', email: '82e29746@utas.edu.om', department: 'IT', role: 'Advisor' },
-      { id: '82e29747', name: 'Mohamed Al-Balushi', email: '82e29747@utas.edu.om', department: 'IT', role: 'Advisor' },
+      { id: 'STF00004', name: 'مرشد 1', email: 'stf00004@example.test', department: 'IT', role: 'Advisor' },
+      { id: 'STF00005', name: 'مرشد 2', email: 'stf00005@example.test', department: 'IT', role: 'Advisor' },
     ]);
     vi.mocked(api.messages).mockImplementation((withUser) =>
-      withUser === '82e29746' ? first : second,
+      withUser === 'STF00004' ? first : second,
     );
 
     const user = userEvent.setup();
     render(<MessagesView currentUser={student} language="en" />);
     const picker = await screen.findByRole('combobox', { name: 'Select recipient' });
-    await user.selectOptions(picker, '82e29747');
+    await user.selectOptions(picker, 'STF00005');
     resolveSecond([{
       id: 2,
-      sender_id: '82e29747',
+      sender_id: 'STF00005',
       receiver_id: student.id,
       content: 'Current conversation',
       created_at: '2026-01-01 11:00:00',
@@ -118,7 +118,7 @@ describe('safe browser state and message rendering', () => {
 
     resolveFirst([{
       id: 1,
-      sender_id: '82e29746',
+      sender_id: 'STF00004',
       receiver_id: student.id,
       content: 'Stale conversation',
       created_at: '2026-01-01 10:00:00',
@@ -131,11 +131,11 @@ describe('safe browser state and message rendering', () => {
     vi.useFakeTimers();
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
     vi.mocked(api.contacts).mockResolvedValue([
-      { id: '82e29746', name: 'Maha Alazri', email: '82e29746@utas.edu.om', department: 'IT', role: 'Advisor' },
+      { id: 'STF00004', name: 'مرشد 1', email: 'stf00004@example.test', department: 'IT', role: 'Advisor' },
     ]);
     vi.mocked(api.messages).mockResolvedValue([{
       id: 1,
-      sender_id: '82e29746',
+      sender_id: 'STF00004',
       receiver_id: student.id,
       content: 'Unread message',
       created_at: '2026-01-01 10:00:00',

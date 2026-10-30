@@ -12,9 +12,9 @@ vi.mock('../src/api', async (importOriginal) => {
 });
 
 const student: User = {
-  id: 'S26s3216',
-  name: 'Azaa Hamed',
-  email: '26s3216@utas.edu.om',
+  id: 'STU00001',
+  name: 'Test User',
+  email: 'stu00001@example.test',
   department: 'Information Technology',
   role: 'Student',
 };

@@ -137,6 +137,9 @@ async function apiStatus(page, path, options = undefined) {
 
 async function assertAdvisorComposerAligned(page, language = 'en') {
   const arabic = language === 'ar';
+  // First use shows the AI privacy notice; accept it to reach the composer.
+  const accept = page.getByRole('button', { name: arabic ? 'أوافق وأبدأ' : 'I agree, continue' });
+  if (await accept.count()) await accept.click();
   const input = page.getByRole('textbox', { name: arabic ? 'رسالة إلى المستشار الذكي' : 'Message the AI advisor' });
   const send = page.getByRole('button', { name: arabic ? 'إرسال الرسالة' : 'Send message' });
   await input.waitFor();
@@ -170,6 +173,7 @@ async function main() {
     DATABASE_PATH: databasePath,
     DISABLE_HMR: 'true',
     SAS_INTERNAL_TEST_PASSWORD_HASH: passwordHash,
+    SCRYPT_LOG_N: '14',
   };
   execFileSync(process.execPath, ['--import', 'tsx', 'database/seed.ts'], {
     stdio: 'ignore',
@@ -234,9 +238,9 @@ async function main() {
   await page.getByRole('button', { name: 'Sign in' }).waitFor();
   if (await page.getByText('attacker').count()) throw new Error('Forged localStorage identity was rendered.');
 
-  await signIn(page, 'S26s3216');
+  await signIn(page, 'STU00001');
   const seededProfile = await page.evaluate(async () => {
-    const response = await fetch('/api/student/S26s3216/profile');
+    const response = await fetch('/api/student/STU00001/profile');
     if (!response.ok) throw new Error(`Profile API returned ${response.status}.`);
     return response.json();
   });
@@ -274,14 +278,14 @@ async function main() {
   }
   await signOut(page);
 
-  await signIn(page, '82e29746');
+  await signIn(page, 'STF00004');
   await page.getByText('Assigned Students', { exact: true }).waitFor();
   await page.getByText('Information Technology', { exact: false }).first().waitFor();
   await page.getByRole('button', { name: 'Study Plans' }).click();
   const advisorPlanSelector = page.getByRole('combobox', { name: 'Select a student' });
   await advisorPlanSelector.waitFor();
   const advisorPlanIds = await advisorPlanSelector.locator('option').evaluateAll((options) => options.map((option) => option.value));
-  if (!advisorPlanIds.includes('S26s3216') || advisorPlanIds.includes('S26s3217')) {
+  if (!advisorPlanIds.includes('STU00001') || advisorPlanIds.includes('STU00002')) {
     throw new Error('Advisor study-plan selector is not restricted to assigned students.');
   }
   await page.getByText('Plan for:', { exact: false }).waitFor();
@@ -302,7 +306,7 @@ async function main() {
   await assertAdvisorComposerAligned(page);
   await signOut(page);
 
-  await signIn(page, '32e87366');
+  await signIn(page, 'STF00001');
   await page.getByText('Students', { exact: true }).first().waitFor();
   if (await page.getByText('System settings, institution-wide oversight, and read-only visibility of the official account roster.').count()) {
     throw new Error('System Admin informational banner is still visible.');
@@ -329,7 +333,7 @@ async function main() {
   await assertAdvisorComposerAligned(page);
   await signOut(page);
 
-  await signIn(page, '32e87367');
+  await signIn(page, 'STF00002');
   await page.getByText('Students', { exact: true }).first().waitFor();
   if (await page.getByLabel('Registrar administrator dashboard').count()) {
     throw new Error('Registrar Admin informational banner is still visible.');
@@ -355,7 +359,7 @@ async function main() {
   }
   await signOut(page);
 
-  await signIn(page, '32e87368');
+  await signIn(page, 'STF00003');
   await page.getByText('Students', { exact: true }).first().waitFor();
   if (await page.getByLabel('Student affairs administrator dashboard').count()) {
     throw new Error('Student Affairs Admin informational banner is still visible.');
@@ -386,14 +390,14 @@ async function main() {
   if (await apiStatus(page, '/api/admin/update-student', {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ id: 'S26s3216', advisor_id: '82e29746' }),
+    body: JSON.stringify({ id: 'STU00001', advisor_id: 'STF00004' }),
   }) !== 403) {
     throw new Error('Student Affairs Admin was not denied registrar updates.');
   }
   await signOut(page);
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await signIn(page, '82e29746');
+  await signIn(page, 'STF00004');
   await page.getByRole('button', { name: 'Toggle menu' }).click();
   await page.getByRole('button', { name: 'Messages' }).click();
   await assertMessagesComposerAligned(page);
@@ -401,7 +405,7 @@ async function main() {
   if (advisorMobileOverflow) throw new Error('Advisor messaging overflows the mobile viewport.');
   await signOut(page);
 
-  await signIn(page, 'S26s3216');
+  await signIn(page, 'STU00001');
   await page.getByRole('button', { name: 'Toggle menu' }).click();
   await page.getByRole('button', { name: 'AI Advisor' }).click();
   await assertAdvisorComposerAligned(page);
@@ -412,14 +416,14 @@ async function main() {
   const rtlContext = await browser.newContext({ viewport: { width: 390, height: 844 } });
   await rtlContext.addInitScript(() => localStorage.setItem('sas_language', 'ar'));
   const rtlPage = await rtlContext.newPage();
-  await signIn(rtlPage, 'S26s3216', 'ar');
+  await signIn(rtlPage, 'STU00001', 'ar');
   await rtlPage.getByRole('button', { name: 'تبديل القائمة' }).click();
   await rtlPage.getByRole('button', { name: 'المستشار الذكي' }).click();
   await assertAdvisorComposerAligned(rtlPage, 'ar');
   const rtlOverflow = await rtlPage.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
   if (rtlOverflow) throw new Error('Arabic RTL student dashboard overflows the mobile viewport.');
   await signOut(rtlPage, 'ar');
-  await signIn(rtlPage, '82e29746', 'ar');
+  await signIn(rtlPage, 'STF00004', 'ar');
   await rtlPage.getByRole('button', { name: 'تبديل القائمة' }).click();
   await rtlPage.getByRole('button', { name: 'الرسائل' }).click();
   await assertMessagesComposerAligned(rtlPage, 'ar');

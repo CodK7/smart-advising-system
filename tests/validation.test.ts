@@ -22,7 +22,7 @@ describe('runtime validation', () => {
     expect(() => cleanText('x'.repeat(11), 10)).toThrow(ValidationError);
   });
 
-  it.each(['32e87366', '82e29746', 'S26s3216'])('accepts official user ID shape %s', (id) => {
+  it.each(['STF00001', 'STF00004', 'STU00001'])('accepts official user ID shape %s', (id) => {
     expect(requireUserId(id)).toBe(id);
   });
 

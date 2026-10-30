@@ -1,15 +1,15 @@
 import type { Client } from './sqlite.js';
 import { STAFF, STUDENTS } from './dataset.js';
+import { isValidPasswordHash } from '../server/crypto.js';
 
 /**
- * Fail closed when the runtime database drifts from the official login-data
- * account set. Identity is checked in every environment. Production also
- * verifies the exact precomputed credential hashes so the PDF credentials
- * cannot silently drift.
+ * Fail closed when the runtime database drifts from the official account set.
+ * Identity (id, name, email, role) is compared against the dataset. Credentials
+ * are not part of the dataset any more; they are only required to be a
+ * well-formed scrypt hash, because passwords legitimately change at runtime.
  */
 export async function assertOfficialAccountState(
   db: Pick<Client, 'execute'>,
-  options: { checkCredentialHashes?: boolean } = {},
 ): Promise<void> {
   const expected = [...STAFF, ...STUDENTS];
   const expectedById = new Map(expected.map((person) => [person.id, person]));
@@ -38,8 +38,8 @@ export async function assertOfficialAccountState(
     ) {
       throw new Error(`official identity mismatch for ${id}`);
     }
-    if (options.checkCredentialHashes && String(row.password_hash) !== person.passwordHash) {
-      throw new Error(`official credential mismatch for ${id}`);
+    if (!isValidPasswordHash(String(row.password_hash))) {
+      throw new Error(`malformed credential hash for ${id}`);
     }
   }
 }
