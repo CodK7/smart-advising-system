@@ -1,0 +1,24 @@
+services:
+  - type: web
+    name: utas-smart-academic-advising
+    runtime: node
+    plan: free
+    buildCommand: npm ci && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATABASE_URL
+        sync: false
+      - key: APP_ORIGIN
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: GEMINI_MODEL
+        value: gemini-3.6-flash
+      # Optional: set this to the public /health URL only if an always-on
+      # external monitor is not available. Render free instances may still
+      # suspend despite in-process pings; an external monitor is preferred.
+      - key: KEEPALIVE_URL
+        sync: false
