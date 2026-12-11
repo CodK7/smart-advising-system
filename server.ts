@@ -573,7 +573,18 @@ app.onError((err, c) => {
 // -- Per-request setup: database, AI, session resolution --------------------
 
 app.use('*', async (c, next) => {
-  const env: Env = (c.env ?? {}) as Env;
+  // On Node (Render) c.env holds the HTTP bindings, not configuration, so read
+  // settings from process.env there; on Workers c.env carries the bindings.
+  const nodeEnv: Partial<Env> = typeof process !== 'undefined' && process.env
+    ? {
+        DATABASE_URL: process.env.DATABASE_URL,
+        GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+        GEMINI_MODEL: process.env.GEMINI_MODEL,
+        APP_ORIGIN: process.env.APP_ORIGIN,
+        NODE_ENV: process.env.NODE_ENV,
+      }
+    : {};
+  const env: Env = { ...nodeEnv, ...((c.env ?? {}) as Partial<Env>) } as Env;
   c.set('env', env);
   c.set('db', getDatabaseClient(env));
   c.set('ai', createAiCaller(env));
