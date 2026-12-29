@@ -11,6 +11,8 @@ import { ADMIN_ROLES, type ApplicationRole } from '../server/auth.js';
 import { STAFF, STUDENTS } from './dataset.js';
 import { assertDatasetIntegrity } from './integrity.js';
 import { assertOfficialAccountState } from './official-accounts.js';
+import { isValidPasswordHash } from '../server/crypto.js';
+import { SQLITE_SCHEMA_VERSION } from './migrate.js';
 import { ensurePerformanceIndexes } from './performance-indexes.js';
 import { localDatabaseUrl, resolveDatabasePath } from './path.js';
 
@@ -53,19 +55,20 @@ async function main(): Promise<void> {
   check('no foreign-key violations', (await rows('PRAGMA foreign_key_check')).length === 0);
   check(
     'schema version is current',
-    String((await rows("SELECT value FROM app_metadata WHERE key = 'schema_version'"))[0]?.value) === '6',
+    String((await rows("SELECT value FROM app_metadata WHERE key = 'schema_version'"))[0]?.value) === SQLITE_SCHEMA_VERSION,
   );
   check(
-    'credential source is the official login PDF',
-    String((await rows("SELECT value FROM app_metadata WHERE key = 'credential_mode'"))[0]?.value) ===
-      'official-pdf-scrypt',
+    'credentials were created by the setup procedure',
+    ['official-pdf-scrypt', 'initial-password-scrypt', 'test-fixture-scrypt'].includes(
+      String((await rows("SELECT value FROM app_metadata WHERE key = 'credential_mode'"))[0]?.value),
+    ),
   );
   check(
     'official account set is sealed',
     String((await rows("SELECT value FROM app_metadata WHERE key = 'identity_sealed'"))[0]?.value) === '1',
   );
   try {
-    await assertOfficialAccountState(db, { checkCredentialHashes: true });
+    await assertOfficialAccountState(db);
     check('authoritative account-state assertion passes', true);
   } catch (error) {
     check('authoritative account-state assertion passes', false, error instanceof Error ? error.message : String(error));
@@ -194,8 +197,7 @@ async function main(): Promise<void> {
     check(`${String(row.id)} name matches`, String(row.name) === expected.name);
     const expectedRole: ApplicationRole = 'role' in expected ? expected.role : 'Student';
     check(`${String(row.id)} role matches`, String(row.role) === expectedRole);
-    check(`${String(row.id)} password hash matches official credential`, String(row.password_hash) === expected.passwordHash);
-    check(`${String(row.id)} uses salted scrypt`, /^scrypt\$[0-9a-f]{32}\$[0-9a-f]{128}$/.test(String(row.password_hash)));
+    check(`${String(row.id)} uses salted scrypt`, isValidPasswordHash(String(row.password_hash)));
     check(`${String(row.id)} has an allowed role`, allowedRoles.includes(String(row.role) as ApplicationRole));
   }
   check('all authoritative IDs are present', people.every((person) => actualUsers.some((row) => String(row.id) === person.id)));
@@ -259,9 +261,10 @@ async function main(): Promise<void> {
     'official identity updates are rejected by SQLite',
     await mutationRejected('UPDATE users SET name = name WHERE id = ?', [sample.id]),
   );
+  const identityTrigger = await rows("SELECT sql FROM sqlite_master WHERE type='trigger' AND name='users_protect_official_identity_before_update'");
   check(
-    'official credential updates are rejected by SQLite',
-    await mutationRejected('UPDATE users SET password_hash = password_hash WHERE id = ?', [sample.id]),
+    'credential columns are not covered by the identity trigger',
+    !/password_hash|must_change_password|is_active/.test(String(identityTrigger[0]?.sql ?? '')),
   );
   check(
     'official account deletion is rejected by SQLite',

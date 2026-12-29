@@ -7,9 +7,12 @@ import { join } from 'node:path';
 import { STAFF, STUDENTS } from '../database/dataset.js';
 import { hashSecret } from '../server/crypto.js';
 
+process.env.SCRYPT_LOG_N = '14';
 const TEST_DIRECTORY = mkdtempSync(join(tmpdir(), 'codk7-api-'));
 const TEST_DATABASE_PATH = join(TEST_DIRECTORY, 'integration.sqlite');
 const TEST_PASSWORD = 'Codk7-Test-Password-2026!';
+// `npm run test:api:postgres` runs the same suite on PostgreSQL (PGlite).
+const USE_POSTGRES = process.env.TEST_DB === 'postgres';
 let server: ChildProcess | undefined;
 let baseUrl = '';
 let passed = 0;
@@ -289,6 +292,13 @@ async function run(): Promise<void> {
       advising.status === 200 && status.available === false && Array.isArray(status.unavailableLevels) && status.unavailableLevels.includes('Diploma Second Year'),
     );
   }
+  const chatWithoutConsent = await student.post('/api/chat', { message: 'plan' });
+  check(
+    'AI chat requires accepting the privacy notice first',
+    chatWithoutConsent.status === 403 && record(chatWithoutConsent.data).code === 'AI_CONSENT_REQUIRED',
+  );
+  check('accepting the AI privacy notice succeeds', (await student.post('/api/account/ai-consent', { accepted: true })).status === 200);
+  check('session reports the AI consent', record(record((await student.get('/api/me')).data).user).aiConsent === true);
   const incompletePlanChat = await student.post('/api/chat', { message: 'plan' });
   check(
     'AI fallback reports incomplete source data instead of another major curriculum',
@@ -332,9 +342,59 @@ async function run(): Promise<void> {
     cyberProfile.status === 200 && record(cyberProfile.data).level === 'Advanced Diploma',
   );
 
+  console.log('\nFixed passwords and account administration:\n');
+  const target = STUDENTS[7];
+  const adminSession = system;
+  const targetSession = await login(target.id);
+  const attempted = await targetSession.post('/api/account/password', { currentPassword: TEST_PASSWORD, newPassword: 'Another-Strong-Pass-77!' });
+  check('password change is refused', attempted.status === 403 && record(attempted.data).code === 'PASSWORD_CHANGE_DISABLED');
+  check('anonymous password change is rejected', (await new Session().post('/api/account/password', {})).status === 401);
+  const reset = await adminSession.post(`/api/admin/accounts/${target.id}/reset-password`);
+  check('admin password reset is refused', reset.status === 403 && record(reset.data).code === 'PASSWORD_CHANGE_DISABLED');
+  check('student cannot reset passwords', (await targetSession.post(`/api/admin/accounts/${STUDENTS[0].id}/reset-password`)).status === 403);
+  const sameLogin = await new Session().post('/api/login', { identifier: target.id, password: TEST_PASSWORD });
+  check('the original password still works without a forced change', sameLogin.status === 200 && record(record(sameLogin.data).user).mustChangePassword === false);
+
+  check('administrator cannot disable their own account', (await adminSession.post(`/api/admin/accounts/${STAFF[0].id}/active`, { active: false })).status === 400);
+  const accounts = await adminSession.get('/api/admin/accounts');
+  check('administrator can list accounts with status', accounts.status === 200 && Array.isArray(record(accounts.data).accounts));
+  const liveSession = await login(STUDENTS[6].id);
+  check('administrator can disable an account', (await adminSession.post(`/api/admin/accounts/${STUDENTS[6].id}/active`, { active: false })).status === 200);
+  check('a disabled account\'s session stops resolving', (await liveSession.get('/api/me')).status === 401);
+  check('a disabled account cannot sign in', (await new Session().post('/api/login', { identifier: STUDENTS[6].id, password: TEST_PASSWORD })).status === 401);
+  check('administrator can re-enable an account', (await adminSession.post(`/api/admin/accounts/${STUDENTS[6].id}/active`, { active: true })).status === 200);
+  check('a re-enabled account can sign in again', (await new Session().post('/api/login', { identifier: STUDENTS[6].id, password: TEST_PASSWORD })).status === 200);
+
+  console.log('\nAudit trail and AI privacy (AA-11, AA-12):\n');
+  check('only the System Admin can read the audit trail', (await advisor.get('/api/admin/audit')).status === 403 && (await affairs.get('/api/admin/audit')).status === 403);
+  check('anonymous audit request is rejected', (await new Session().get('/api/admin/audit')).status === 401);
+  const audit = await adminSession.get('/api/admin/audit?limit=200');
+  const entries = Array.isArray(record(audit.data).entries) ? record(audit.data).entries as Array<Record<string, unknown>> : [];
+  const actions = new Set(entries.map((entry) => String(entry.action)));
+  check('audit trail records sign-ins', audit.status === 200 && actions.has('login.success'));
+  check('audit trail records account disable and enable', actions.has('account.disable') && actions.has('account.enable'));
+  check('audit trail records AI consent', actions.has('ai.consent.granted'));
+  const auditText = JSON.stringify(audit.data);
+  check('audit trail never contains passwords', !auditText.includes(TEST_PASSWORD));
+  const firstPage = await adminSession.get('/api/admin/audit?limit=2');
+  const nextBefore = record(firstPage.data).nextBefore;
+  const secondPage = typeof nextBefore === 'number' ? await adminSession.get(`/api/admin/audit?limit=2&before=${nextBefore}`) : null;
+  check('audit trail pages through older entries', secondPage?.status === 200 && Array.isArray(record(secondPage.data).entries));
+
+  const aiUser = await login(STUDENTS[5].id);
+  check('AI chat is refused until consent is given', (await aiUser.post('/api/chat', { message: 'hello' })).status === 403);
+  check('consent input is validated', (await aiUser.post('/api/account/ai-consent', { accepted: 'yes' })).status === 400);
+  await aiUser.post('/api/account/ai-consent', { accepted: true });
+  check('AI chat works after consent', (await aiUser.post('/api/chat', { message: 'hello' })).status === 200);
+  const savedChat = (await aiUser.get('/api/chat/history')).data;
+  check('AI conversation is saved', Array.isArray(savedChat) && savedChat.length >= 2);
+  check('withdrawing consent succeeds', (await aiUser.post('/api/account/ai-consent', { accepted: false })).status === 200);
+  check('withdrawing consent deletes saved AI conversations', ((await aiUser.get('/api/chat/history')).data as unknown[]).length === 0);
+  check('AI chat is refused again after withdrawal', (await aiUser.post('/api/chat', { message: 'hello' })).status === 403);
+
   console.log('\nSession and response security:\n');
   const me = await system.get('/api/me');
-  check('session response contains no password material', !JSON.stringify(me.data).toLowerCase().includes('password'));
+  check('session response contains no password material', !JSON.stringify(me.data).replace(/mustChangePassword/g, '').toLowerCase().includes('password'));
   check('authenticated API responses are not cached', me.headers.get('cache-control') === 'no-store');
   check('logout succeeds', (await student.post('/api/logout')).status === 200);
   check('logout invalidates the session', (await student.get('/api/me')).status === 401);
@@ -342,11 +402,16 @@ async function run(): Promise<void> {
 
 async function main(): Promise<void> {
   try {
-    await prepareDatabase();
+    const testHash = await hashSecret(TEST_PASSWORD);
+    if (!USE_POSTGRES) await prepareDatabase();
     const port = await findPort();
     baseUrl = `http://127.0.0.1:${port}`;
-    server = spawn(process.execPath, ['--import', 'tsx', 'server.ts'], {
-      env: { ...process.env, NODE_ENV: 'test', SAS_INTERNAL_API_ONLY: '1', PORT: String(port), DATABASE_PATH: TEST_DATABASE_PATH, GEMINI_API_KEY: '' },
+    console.log(`Database engine: ${USE_POSTGRES ? 'PostgreSQL (PGlite)' : 'SQLite'}`);
+    server = spawn(process.execPath, ['--import', 'tsx', USE_POSTGRES ? 'tests/pglite-entry.ts' : 'server.ts'], {
+      env: {
+        ...process.env, NODE_ENV: 'test', SAS_INTERNAL_API_ONLY: '1', PORT: String(port), DATABASE_PATH: TEST_DATABASE_PATH, GEMINI_API_KEY: '',
+        ...(USE_POSTGRES ? { SAS_INTERNAL_TEST_PASSWORD_HASH: testHash } : {}),
+      },
       stdio: 'ignore',
       detached: process.platform !== 'win32',
     });

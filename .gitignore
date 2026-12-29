@@ -19,3 +19,12 @@ database.sqlite.backup-*
 *.runtime-lock
 *.runtime-lock.candidate-*
 *.runtime-lock.stale-*
+
+# Audit-fix phase 0: keep credentials PDFs, scratch output, sourcemaps and local DBs out of version control
+*.pdf
+# Demo accounts with synthetic data; published on purpose.
+!Login data.pdf
+tmp/
+*.map
+database.sqlite*
+initial-credentials*.txt

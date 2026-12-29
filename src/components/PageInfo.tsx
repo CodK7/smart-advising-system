@@ -149,12 +149,12 @@ export default function PageInfo({ page, language }: { page: Page; language: 'ar
         // layout it anchors to the LEFT edge, so raising it moves the icon
         // rightwards; in English it stays mirrored on the right.
         className="fixed bottom-4 end-10 z-40 w-[18px] h-[18px] rounded-full grid place-items-center
-          bg-transparent border border-slate-400/80 text-slate-500
+          bg-transparent border border-slate-400/80 text-slate-600
           hover:border-[#1A365D] hover:text-[#1A365D] focus:outline-none focus:ring-2 focus:ring-slate-300
           transition-colors"
       >
         {/* Thin outline + transparent centre; the exclamation is the whole mark. */}
-        <span className="text-[11px] font-bold leading-none select-none" aria-hidden>
+        <span className="text-xs font-bold leading-none select-none" aria-hidden>
           !
         </span>
       </button>
@@ -180,11 +180,11 @@ export default function PageInfo({ page, language }: { page: Page; language: 'ar
               <span className="w-9 h-9 rounded-full border border-[#1A365D]/40 text-[#1A365D] grid place-items-center shrink-0 font-bold">
                 !
               </span>
-              <h3 className="font-bold text-[#1A365D] text-base leading-snug flex-1 mt-1">{c.title}</h3>
+              <h2 className="font-bold text-[#1A365D] text-base leading-snug flex-1 mt-1">{c.title}</h2>
               <button
                 onClick={() => setOpen(false)}
                 aria-label={ar ? 'إغلاق' : 'Close'}
-                className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100 shrink-0"
+                className="p-1.5 text-slate-600 hover:text-slate-700 rounded-lg hover:bg-slate-100 shrink-0"
               >
                 <X size={18} />
               </button>

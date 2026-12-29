@@ -245,9 +245,9 @@ export default function Dashboard({ currentUser, onLogout, language }: Dashboard
       >
         <div className="p-4 border-b border-white/10 mt-12 flex justify-between items-start w-[280px] sm:w-64">
           <div className="min-w-0">
-            <h2 className="text-lg font-bold truncate">
+            <p className="text-lg font-bold truncate">
               {language === 'ar' ? 'نظام الإرشاد الذكي' : 'Smart Advising'}
-            </h2>
+            </p>
             <p className="text-xs text-blue-200/80 mt-0.5 truncate">
               {language === 'ar' ? 'جامعة التقنية والعلوم التطبيقية' : 'UTAS Nizwa'}
             </p>
@@ -286,7 +286,7 @@ export default function Dashboard({ currentUser, onLogout, language }: Dashboard
                     </span>
                     {tab.id === 'messages' && unreadCount > 0 && (
                       <span
-                        className="bg-red-500 text-white text-[11px] font-bold min-w-5 h-5 px-1.5 grid place-items-center rounded-full shrink-0"
+                        className="bg-red-500 text-white text-xs font-bold min-w-5 h-5 px-1.5 grid place-items-center rounded-full shrink-0"
                         role="status"
                         aria-label={
                           language === 'ar'
@@ -334,7 +334,7 @@ export default function Dashboard({ currentUser, onLogout, language }: Dashboard
             ref={sidebarToggleRef}
             type="button"
             onClick={() => setIsSidebarOpen((v) => !v)}
-            className="p-1.5 text-slate-500 hover:text-[#1A365D] rounded-lg hover:bg-slate-100 transition"
+            className="p-1.5 text-slate-600 hover:text-[#1A365D] rounded-lg hover:bg-slate-100 transition"
             aria-label={language === 'ar' ? 'تبديل القائمة' : 'Toggle menu'}
           >
             <Menu size={20} />

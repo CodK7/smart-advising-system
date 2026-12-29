@@ -42,19 +42,31 @@ CREATE TABLE IF NOT EXISTS users (
                     'Student Affairs Admin',
                     'Advisor',
                     'Student')),
+    -- Credentials are separate from official identity: the hash may change
+    -- (password change/admin reset); id, name, email and role may not.
     password_hash TEXT NOT NULL,
+    -- 1 forces a password change before any other API call is allowed.
+    must_change_password INTEGER NOT NULL DEFAULT 0 CHECK (must_change_password IN (0, 1)),
+    password_changed_at  TEXT,
+    -- Accounts are disabled, never deleted. A disabled account cannot log in
+    -- and its sessions stop resolving.
+    is_active     INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+    -- When the user accepted the AI privacy notice; NULL means no consent.
+    ai_consent_at TEXT,
     created_at    TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);
 CREATE INDEX IF NOT EXISTS idx_users_id_nocase ON users(id COLLATE NOCASE);
 
--- Official identities come from the login-data PDF and are immutable at runtime.
+-- Official identity (id, name, email, role) is immutable at runtime. Credential
+-- columns (password_hash, must_change_password, is_active) are deliberately
+-- NOT covered so passwords can be changed and accounts disabled.
 -- Academic fields live in their own tables and remain editable according to role.
 CREATE TRIGGER IF NOT EXISTS users_protect_official_identity_before_update
-BEFORE UPDATE OF id, name, email, role, password_hash ON users
+BEFORE UPDATE OF id, name, email, role ON users
 BEGIN
-  SELECT RAISE(ABORT, 'official account identity and credential fields are immutable');
+  SELECT RAISE(ABORT, 'official account identity fields are immutable');
 END;
 
 -- The application contains exactly the official account set. Removing an
@@ -332,3 +344,34 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 );
 
 CREATE INDEX IF NOT EXISTS idx_chat_user_recent ON chat_messages(user_id, id DESC);
+
+-- ---------------------------------------------------------------------------
+-- Audit trail (append-only) and daily AI usage
+-- ---------------------------------------------------------------------------
+
+CREATE TABLE IF NOT EXISTS audit_log (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    actor_id   TEXT,
+    action     TEXT NOT NULL CHECK (length(action) BETWEEN 1 AND 60),
+    target_id  TEXT,
+    ip         TEXT,
+    detail     TEXT CHECK (detail IS NULL OR length(detail) <= 1000)
+);
+
+CREATE TRIGGER IF NOT EXISTS audit_log_no_update BEFORE UPDATE ON audit_log
+BEGIN
+  SELECT RAISE(ABORT, 'audit_log is append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS audit_log_no_delete BEFORE DELETE ON audit_log
+BEGIN
+  SELECT RAISE(ABORT, 'audit_log is append-only');
+END;
+
+CREATE TABLE IF NOT EXISTS ai_usage (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    day     TEXT NOT NULL,
+    count   INTEGER NOT NULL CHECK (count >= 0),
+    PRIMARY KEY (user_id, day)
+);

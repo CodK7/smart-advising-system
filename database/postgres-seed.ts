@@ -5,6 +5,7 @@ import { createPostgresClient } from './postgres.js';
 import { populateDatabase, type Gap } from './seed.js';
 import { loadEnvironment } from '../scripts/load-env.mjs';
 import { assertDatasetIntegrity } from './integrity.js';
+import { POSTGRES_SCHEMA_VERSION } from './migrate.js';
 
 loadEnvironment();
 
@@ -26,7 +27,7 @@ async function main(): Promise<void> {
     const gaps: Gap[] = [];
     const transaction = await db.transaction('write');
     try {
-      await populateDatabase(transaction, gaps, '7');
+      await populateDatabase(transaction, gaps, POSTGRES_SCHEMA_VERSION);
       await transaction.commit();
     } finally {
       transaction.close();

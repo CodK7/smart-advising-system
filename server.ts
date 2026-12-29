@@ -1,27 +1,21 @@
 /**
- * Cloudflare Workers + Hono application.
+ * Hono application served by Node.js (deployed on Render).
  *
- * This module exports a Hono application that works identically in:
- *  - Cloudflare Workers (production: `wrangler deploy`; local: `wrangler dev`)
- *  - Node.js (local development: `tsx server.ts`)
+ * Database: PostgreSQL through DATABASE_URL, or local SQLite when
+ * DATABASE_URL is empty (development and tests).
  *
- * Database:
- *  - In Workers: uses Cloudflare Hyperdrive to connect to the existing
- *    PostgreSQL database (Neon). Pass the connection string via the
- *    HYPERDRIVE binding in wrangler.toml.
- *  - In Node.js: connects directly to PostgreSQL via DATABASE_URL, or to
- *    local SQLite when DATABASE_URL is empty.
- *
- * All API routes, authentication, authorization, rate limiting, validation,
- * security headers, and AI advisor behavior are preserved from the previous
- * Express implementation. The `/api/*` contract is byte-compatible.
+ * Process-level concerns (listening, static files, hourly housekeeping) live in
+ * startNodeServer() at the bottom of this file.
  */
 
 import { Hono, type Context, type Next } from 'hono';
+import { bodyLimit } from 'hono/body-limit';
+import { getConnInfo } from '@hono/node-server/conninfo';
 import { GoogleGenAI } from '@google/genai';
 import { BOOKS } from './src/books.js';
 import { LEVEL_ORDER, studyPlanSourceFor } from './database/dataset.js';
 import { assertOfficialAccountState } from './database/official-accounts.js';
+import { POSTGRES_SCHEMA_VERSION, SQLITE_SCHEMA_VERSION } from './database/migrate.js';
 import { ensurePerformanceIndexes } from './database/performance-indexes.js';
 import { localDatabaseUrl, resolveDatabasePath } from './database/path.js';
 import { createClient, type Client, type InStatement } from './database/sqlite.js';
@@ -29,6 +23,8 @@ import { createPostgresClient } from './database/postgres.js';
 
 import {
   ADMIN_ROLES,
+  listManagedAccounts,
+  setAccountActive,
   buildClearSessionCookieHeader,
   buildSessionCookieHeader,
   canAccessStudent as canAccessStudentBase,
@@ -41,6 +37,8 @@ import {
   type ApplicationRole,
   type SessionUser,
 } from './server/auth.js';
+import { auditStatement, listAudit, writeAudit, type AuditContext } from './server/audit.js';
+import { AI_DAILY_LIMIT, consumeAiQuota, hasAiConsent, purgeExpiredAiData, setAiConsent } from './server/privacy.js';
 import { buildAdvisingReport, buildGpaHistory, PROBATION_THRESHOLD } from './server/advising.js';
 import {
   currentEnrollmentStatements,
@@ -60,9 +58,7 @@ import {
 // ---------------------------------------------------------------------------
 
 export interface Env {
-  /** Cloudflare Hyperdrive binding (Workers). */
-  HYPERDRIVE?: { connectionString: string };
-  /** Direct PostgreSQL connection string (Node.js dev). */
+  /** PostgreSQL connection string; SQLite is used when empty. */
   DATABASE_URL?: string;
   /** Optional Gemini API key (server-only). */
   GEMINI_API_KEY?: string;
@@ -72,6 +68,10 @@ export interface Env {
   APP_ORIGIN?: string;
   /** Set to "production" for production behavior. */
   NODE_ENV?: string;
+  /** "1"/"true" when a trusted reverse proxy sets X-Forwarded-For (Render does). */
+  TRUST_PROXY?: string;
+  /** How many trusted proxies append to X-Forwarded-For. Default 1. */
+  TRUSTED_PROXY_HOPS?: string;
 }
 
 const MAX_AI_BOOKS = 24;
@@ -99,41 +99,22 @@ function exposesInternalAiMaterial(reply: string): boolean {
 // Database client lifecycle
 // ---------------------------------------------------------------------------
 
-/**
- * Resolve a database client from the current runtime.
- *
- * - In Cloudflare Workers, the connection string is supplied by the Hyperdrive
- *   binding. The client is created lazily on first request and cached for the
- *   lifetime of the isolate.
- * - In Node.js, DATABASE_URL selects PostgreSQL; otherwise the local SQLite
- *   file is used. The client is created once at module init.
- */
 let cachedPgClient: Client | null = null;
 let cachedSqliteClient: Client | null = null;
 
-function isCloudflareWorkerRuntime(): boolean {
-  return typeof globalThis !== 'undefined' && 'Cloudflare' in (globalThis as Record<string, unknown>);
-}
-
+/**
+ * Resolve a database client: PostgreSQL when DATABASE_URL is set, otherwise the
+ * local SQLite file. Clients are created lazily and cached for the process.
+ */
 function getDatabaseClient(env: Env): Client {
-  // Workers: Hyperdrive provides the connection string.
-  if (env.HYPERDRIVE?.connectionString) {
-    if (!cachedPgClient) {
-      cachedPgClient = createPostgresClient(env.HYPERDRIVE.connectionString);
-    }
-    return cachedPgClient;
-  }
-  // Node.js: prefer PostgreSQL if DATABASE_URL is set.
+  // Prefer PostgreSQL if DATABASE_URL is set.
   if (env.DATABASE_URL?.trim()) {
     if (!cachedPgClient) {
       cachedPgClient = createPostgresClient(env.DATABASE_URL.trim());
     }
     return cachedPgClient;
   }
-  if (isCloudflareWorkerRuntime()) {
-    throw new Error('HYPERDRIVE must be configured for the Cloudflare Worker database connection.');
-  }
-  // Node.js fallback: local SQLite.
+  // Fallback: local SQLite.
   if (!cachedSqliteClient) {
     const path = resolveDatabasePath();
     cachedSqliteClient = createClient({ url: localDatabaseUrl(path) });
@@ -473,7 +454,7 @@ function requireParam(c: Context, name: string): string {
 }
 
 function isProduction(env: Env): boolean {
-  return env.NODE_ENV === 'production' || isCloudflareWorkerRuntime();
+  return env.NODE_ENV === 'production';
 }
 
 function safeErrorSummary(error: unknown, env: Env): string {
@@ -543,13 +524,41 @@ type Variables = {
 
 export const app = new Hono<{ Variables: Variables }>();
 
+// -- Security headers (every route, including the SPA and static assets) ----
+
+app.use('*', async (c, next) => {
+  const env: Env = (c.env ?? {}) as Env;
+  const prod = isProduction(env);
+  const scriptSource = prod ? "'self'" : "'self' 'unsafe-inline'";
+  const connectSource = prod ? "'self'" : "'self' ws: wss:";
+  c.header('X-Content-Type-Options', 'nosniff');
+  c.header('X-Frame-Options', 'DENY');
+  c.header('Referrer-Policy', 'no-referrer');
+  c.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
+  c.header('Cross-Origin-Opener-Policy', 'same-origin');
+  c.header('Cross-Origin-Resource-Policy', 'same-origin');
+  if (prod) {
+    c.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
+  }
+  c.header(
+    'Content-Security-Policy',
+    "default-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; " +
+      `script-src ${scriptSource}; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; ` +
+      `font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src ${connectSource}`,
+  );
+  await next();
+});
+
 /**
  * Cheap liveness probes. These routes intentionally run before database,
  * session, and AI middleware so Render can wake/check the process while the
  * database performs its asynchronous startup validation.
  */
+let startupFailed = false;
+
 function healthResponse(c: Context<{ Variables: Variables }>) {
   c.header('Cache-Control', 'no-store');
+  if (startupFailed) return c.json({ ok: false, mode: 'server', code: 'DATABASE_INVALID' }, 503);
   return c.json({ ok: true, mode: 'server' });
 }
 
@@ -573,18 +582,7 @@ app.onError((err, c) => {
 // -- Per-request setup: database, AI, session resolution --------------------
 
 app.use('*', async (c, next) => {
-  // On Node (Render) c.env holds the HTTP bindings, not configuration, so read
-  // settings from process.env there; on Workers c.env carries the bindings.
-  const nodeEnv: Partial<Env> = typeof process !== 'undefined' && process.env
-    ? {
-        DATABASE_URL: process.env.DATABASE_URL,
-        GEMINI_API_KEY: process.env.GEMINI_API_KEY,
-        GEMINI_MODEL: process.env.GEMINI_MODEL,
-        APP_ORIGIN: process.env.APP_ORIGIN,
-        NODE_ENV: process.env.NODE_ENV,
-      }
-    : {};
-  const env: Env = { ...nodeEnv, ...((c.env ?? {}) as Partial<Env>) } as Env;
+  const env: Env = (c.env ?? {}) as Env;
   c.set('env', env);
   c.set('db', getDatabaseClient(env));
   c.set('ai', createAiCaller(env));
@@ -640,40 +638,15 @@ app.use('/api/*', async (c, next) => {
   await next();
 });
 
-// -- Security headers (API only) -------------------------------------------
+// -- Body size limit (64KB), enforced on the bytes actually read ------------
 
-app.use('/api/*', async (c, next) => {
-  const env = c.get('env');
-  const prod = isProduction(env);
-  const scriptSource = prod ? "'self'" : "'self' 'unsafe-inline'";
-  const connectSource = prod ? "'self'" : "'self' ws: wss:";
-  c.header('X-Content-Type-Options', 'nosniff');
-  c.header('X-Frame-Options', 'DENY');
-  c.header('Referrer-Policy', 'no-referrer');
-  c.header('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-  c.header('Cross-Origin-Opener-Policy', 'same-origin');
-  c.header('Cross-Origin-Resource-Policy', 'same-origin');
-  if (prod) {
-    c.header('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
-  }
-  c.header(
-    'Content-Security-Policy',
-    "default-src 'self'; base-uri 'self'; frame-ancestors 'none'; object-src 'none'; " +
-      `script-src ${scriptSource}; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; ` +
-      `font-src 'self' https://fonts.gstatic.com; img-src 'self' data:; connect-src ${connectSource}`,
-  );
-  await next();
-});
-
-// -- Body size limit (64KB, matches previous Express config) ----------------
-
-app.use('/api/*', async (c, next) => {
-  const cl = c.req.header('content-length');
-  if (cl && Number(cl) > 64 * 1024) {
-    return c.json({ error: 'Request body too large.', code: 'BODY_TOO_LARGE' }, 413);
-  }
-  await next();
-});
+app.use(
+  '/api/*',
+  bodyLimit({
+    maxSize: 64 * 1024,
+    onError: (c) => c.json({ error: 'Request body too large.', code: 'BODY_TOO_LARGE' }, 413),
+  }),
+);
 
 // -- Cache control + origin check for /api ---------------------------------
 
@@ -707,55 +680,113 @@ app.use('/api/*', async (c, next) => {
   await next();
 });
 
+// -- Passwords are fixed: no forced change, no self-service change, no admin reset --
+
+const PASSWORD_CHANGES_DISABLED = { error: 'Password changes are disabled.', code: 'PASSWORD_CHANGE_DISABLED' } as const;
+
 // ---------------------------------------------------------------------------
-// Rate limiters (in-memory; per-isolate in Workers, per-process in Node.js)
+// Rate limiters (in-memory, per process)
 // ---------------------------------------------------------------------------
 
-const loginAttempts = new Map<string, { count: number; resetAt: number }>();
-const LOGIN_MAX_ATTEMPTS = 10;
-const LOGIN_MAX_ACCOUNT_ATTEMPTS = 25;
-const LOGIN_MAX_IP_ATTEMPTS = 50;
-const LOGIN_MAX_GLOBAL_ATTEMPTS = 500;
-const LOGIN_WINDOW_MS = 15 * 60 * 1000;
+/**
+ * Failed-credential throttling. There is no hard lock: a failed attempt is
+ * answered after an escalating delay (the first few are free), so a legitimate
+ * user with the right password is never locked out by someone else's guesses.
+ * A successful sign-in is never delayed. Keys are per IP, per identity and per
+ * IP+identity; the largest delay wins.
+ */
+const failureCounters = new Map<string, { count: number; resetAt: number; pending: number }>();
+const FAILURE_FREE_ATTEMPTS = 3;
+const FAILURE_BASE_DELAY_MS = 500;
+const FAILURE_MAX_DELAY_MS = 8_000;
+const FAILURE_MAX_PENDING = 10;
+const FAILURE_WINDOW_MS = 15 * 60 * 1000;
+const MAX_FAILURE_KEYS = 5_000;
+/** The global counter only logs; it never rejects anyone. */
+const GLOBAL_FAILURE_ALERT_THRESHOLD = 500;
+let globalFailures = { count: 0, resetAt: 0, alerted: false };
 
 const chatLimits = new Map<string, { lastAt: number; count: number; resetAt: number }>();
 const chatInFlight = new Set<string>();
 const CHAT_MAX_PER_MIN = 20;
 const CHAT_MIN_INTERVAL_MS = 1_500;
-const MAX_LOGIN_RATE_LIMIT_KEYS = 5_000;
 
-function pruneLoginRateLimits(now: number): void {
-  for (const [key, entry] of loginAttempts) {
-    if (entry.resetAt <= now) loginAttempts.delete(key);
+function pruneFailureCounters(now: number): void {
+  for (const [key, entry] of failureCounters) {
+    if (entry.resetAt <= now && entry.pending === 0) failureCounters.delete(key);
   }
-  if (loginAttempts.size <= MAX_LOGIN_RATE_LIMIT_KEYS) return;
-  const oldest = [...loginAttempts.entries()]
+  if (failureCounters.size <= MAX_FAILURE_KEYS) return;
+  const oldest = [...failureCounters.entries()]
     .sort(([, left], [, right]) => left.resetAt - right.resetAt)
-    .slice(0, loginAttempts.size - MAX_LOGIN_RATE_LIMIT_KEYS);
-  for (const [key] of oldest) loginAttempts.delete(key);
+    .slice(0, failureCounters.size - MAX_FAILURE_KEYS);
+  for (const [key] of oldest) failureCounters.delete(key);
 }
 
-function checkLoginRateLimit(ip: string, identifier: string, now: number): { retryAfter: number } | null {
-  pruneLoginRateLimits(now);
-  const lowerIdentifier = identifier.normalize('NFKC').trim().toLowerCase().slice(0, 120);
-  const keys = [
-    { key: 'global', limit: LOGIN_MAX_GLOBAL_ATTEMPTS },
-    { key: `ip:${ip}`, limit: LOGIN_MAX_IP_ATTEMPTS },
-    { key: `identity:${lowerIdentifier}`, limit: LOGIN_MAX_ACCOUNT_ATTEMPTS },
-    { key: `account:${ip}:${lowerIdentifier}`, limit: LOGIN_MAX_ATTEMPTS },
-  ];
-  for (const item of keys) {
-    const entry = loginAttempts.get(item.key);
-    if (entry && now < entry.resetAt && entry.count >= item.limit) {
-      return { retryAfter: Math.max(1, Math.ceil((entry.resetAt - now) / 1000)) };
+/** Resolve the caller's IP. Forwarding headers are honoured only behind a trusted proxy. */
+function clientIp(c: Context): string {
+  let remote = 'unknown';
+  try {
+    remote = getConnInfo(c).remote.address ?? 'unknown';
+  } catch {
+    // Not running under the Node adapter (e.g. unit tests calling app.request).
+  }
+  const trust = c.get('env')?.TRUST_PROXY;
+  if (trust !== '1' && trust !== 'true') return remote;
+  const hops = Math.max(1, Number(c.get('env')?.TRUSTED_PROXY_HOPS) || 1);
+  const forwarded = (c.req.header('x-forwarded-for') ?? '').split(',').map((part) => part.trim()).filter(Boolean);
+  return forwarded[forwarded.length - hops] ?? remote;
+}
+
+/** Who did it and from where, for the audit trail. */
+function auditContext(c: Context): AuditContext {
+  return { actorId: (c.get('user') as SessionUser | undefined)?.id ?? null, ip: clientIp(c) };
+}
+
+function loginFailureKeys(ip: string, identifier: string): string[] {
+  const identity = identifier.normalize('NFKC').trim().toLowerCase().slice(0, 120);
+  return [`ip:${ip}`, `identity:${identity}`, `account:${ip}:${identity}`];
+}
+
+/** Too many delayed failures already waiting on these keys: shed load instead of queueing more. */
+function failureBacklogFull(keys: string[], now: number): { retryAfter: number } | null {
+  pruneFailureCounters(now);
+  const full = keys.some((key) => (failureCounters.get(key)?.pending ?? 0) >= FAILURE_MAX_PENDING);
+  return full ? { retryAfter: Math.ceil(FAILURE_MAX_DELAY_MS / 1000) } : null;
+}
+
+/** Record a failed attempt and wait out its escalating delay before the caller responds. */
+async function penalizeFailure(keys: string[], now: number): Promise<void> {
+  let delay = 0;
+  const touched: Array<{ pending: number }> = [];
+  for (const key of keys) {
+    let entry = failureCounters.get(key);
+    if (!entry || now >= entry.resetAt) {
+      entry = { count: 0, resetAt: now + FAILURE_WINDOW_MS, pending: entry?.pending ?? 0 };
+      failureCounters.set(key, entry);
     }
+    entry.count += 1;
+    entry.pending += 1;
+    touched.push(entry);
+    const excess = entry.count - FAILURE_FREE_ATTEMPTS;
+    if (excess > 0) delay = Math.max(delay, Math.min(FAILURE_BASE_DELAY_MS * 2 ** (excess - 1), FAILURE_MAX_DELAY_MS));
   }
-  for (const item of keys) {
-    const entry = loginAttempts.get(item.key);
-    if (!entry || now >= entry.resetAt) loginAttempts.set(item.key, { count: 1, resetAt: now + LOGIN_WINDOW_MS });
-    else entry.count += 1;
+  if (now >= globalFailures.resetAt) globalFailures = { count: 0, resetAt: now + FAILURE_WINDOW_MS, alerted: false };
+  globalFailures.count += 1;
+  if (globalFailures.count >= GLOBAL_FAILURE_ALERT_THRESHOLD && !globalFailures.alerted) {
+    globalFailures.alerted = true;
+    console.warn(`[Security] ${globalFailures.count} failed sign-in attempts in the last 15 minutes.`);
   }
-  return null;
+  try {
+    if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
+  } finally {
+    for (const entry of touched) entry.pending = Math.max(0, entry.pending - 1);
+  }
+}
+
+function clearFailures(keys: string[]): void {
+  // Only the IP+identity pair is forgiven; identity-wide and IP-wide history stays.
+  const pair = keys[2];
+  if (pair) failureCounters.delete(pair);
 }
 
 function checkChatRateLimit(userId: string, now: number): { retryAfter: number } | null {
@@ -802,7 +833,8 @@ app.post('/api/login', async (c) => {
   const identifier = typeof body?.identifier === 'string' ? body.identifier : '';
   const password = typeof body?.password === 'string' ? body.password : '';
   const now = Date.now();
-  const rateLimited = checkLoginRateLimit(c.req.header('cf-connecting-ip') ?? c.req.header('x-forwarded-for') ?? 'unknown', identifier, now);
+  const failureKeys = loginFailureKeys(clientIp(c), identifier);
+  const rateLimited = failureBacklogFull(failureKeys, now);
   if (rateLimited) {
     c.header('Retry-After', String(rateLimited.retryAfter));
     return c.json({
@@ -818,7 +850,16 @@ app.post('/api/login', async (c) => {
     if (result.error === 'MISSING_FIELDS') {
       return c.json({ error: 'Identifier and password are required.', code: 'MISSING_FIELDS' }, 400);
     }
+    await penalizeFailure(failureKeys, now);
     return c.json({ error: 'Invalid credentials.', code: 'INVALID_CREDENTIALS' }, 401);
+  }
+  clearFailures(failureKeys);
+  try {
+    // Successful sign-ins only: failures are throttled and logged to the console, so an
+    // attacker cannot grow the append-only table.
+    await writeAudit(db, { actorId: result.user.id, ip: clientIp(c) }, { action: 'login.success', targetId: result.user.id });
+  } catch (err) {
+    console.error('Audit write failed for login:', safeErrorSummary(err, env));
   }
   // The performLogin helper returns a combined result; pull out token + user.
   const successResult = result as unknown as { user: SessionUser; token: string };
@@ -831,6 +872,8 @@ app.post('/api/login', async (c) => {
       phone: successResult.user.phone,
       department: successResult.user.department,
       role: successResult.user.role,
+      mustChangePassword: successResult.user.mustChangePassword,
+      aiConsent: successResult.user.aiConsent,
     },
   });
 });
@@ -875,6 +918,56 @@ const requireStudentManagement = requireAuth(
   'Student Affairs Admin',
   'Advisor',
 );
+
+/** Disabled: passwords are fixed and cannot be changed. */
+app.post('/api/account/password', requireAuth(), (c) => c.json(PASSWORD_CHANGES_DISABLED, 403));
+
+// -- Account administration (System Admin only) ----------------------------
+
+app.get('/api/admin/accounts', requireSystemAdmin, async (c) => {
+  return c.json({ accounts: await listManagedAccounts(c.get('db')) });
+});
+
+/** Disabled: passwords are fixed and cannot be reset. */
+app.post('/api/admin/accounts/:id/reset-password', requireSystemAdmin, (c) => c.json(PASSWORD_CHANGES_DISABLED, 403));
+
+app.post('/api/admin/accounts/:id/active', requireSystemAdmin, async (c) => {
+  const me = c.get('user') as SessionUser;
+  const targetId = requireParam(c, 'id');
+  const body = await readJsonBody(c);
+  if (typeof body.active !== 'boolean') {
+    return c.json({ error: 'active must be true or false.', code: 'INVALID_INPUT' }, 400);
+  }
+  if (targetId === me.id && !body.active) {
+    return c.json({ error: 'You cannot disable your own account.', code: 'CANNOT_DISABLE_SELF' }, 400);
+  }
+  const result = await setAccountActive(c.get('db'), targetId, body.active, auditContext(c));
+  if (!result.ok) {
+    return c.json({ error: 'Account change rejected.', code: result.code }, result.code === 'ACCOUNT_NOT_FOUND' ? 404 : 409);
+  }
+  return c.json({ success: true, active: body.active });
+});
+
+/** Newest first; pass the last entry's id as `before` for the next page. */
+app.get('/api/admin/audit', requireSystemAdmin, async (c) => {
+  const limit = Number(c.req.query('limit') ?? 50);
+  const beforeValue = Number(c.req.query('before'));
+  const page = await listAudit(c.get('db'), limit, Number.isInteger(beforeValue) && beforeValue > 0 ? beforeValue : undefined);
+  return c.json(page);
+});
+
+// -- AI privacy ------------------------------------------------------------
+
+/** Accept (or withdraw, which also deletes saved AI conversations) the AI privacy notice. */
+app.post('/api/account/ai-consent', requireAuth(), async (c) => {
+  const me = c.get('user') as SessionUser;
+  const body = await readJsonBody(c);
+  if (typeof body.accepted !== 'boolean') {
+    return c.json({ error: 'accepted must be true or false.', code: 'INVALID_INPUT' }, 400);
+  }
+  await setAiConsent(c.get('db'), me.id, body.accepted, auditContext(c));
+  return c.json({ success: true, aiConsent: body.accepted });
+});
 
 // -- Student-facing --------------------------------------------------------
 
@@ -1114,6 +1207,7 @@ app.post('/api/admin/settings', requireSystemAdmin, async (c) => {
     throw new ValidationError('At least one setting is required.', 'MISSING_FIELDS');
   }
   const db = c.get('db');
+  statements.push(auditStatement(auditContext(c), { action: 'settings.update', detail: { keys: Object.keys(body as object) } }));
   await db.batch(statements, 'write');
   return c.json({ success: true });
 });
@@ -1177,6 +1271,11 @@ app.post('/api/admin/update-student', requireRegistrar, async (c) => {
       statements.push({ sql: 'UPDATE students SET advisor_id = ? WHERE id = ?', args: [advisorId, id] });
     }
     await transaction.batch(statements);
+    await writeAudit(transaction, auditContext(c), {
+      action: 'student.update',
+      targetId: id,
+      detail: { fields: [major !== undefined && 'major', level !== undefined && 'level', advisorId !== undefined && 'advisor_id'].filter(Boolean) },
+    });
     const updated = await transaction.execute({ sql: 'SELECT gpa FROM students WHERE id = ?', args: [id] });
     await transaction.commit();
     return c.json({ success: true, gpa: Number(updated.rows[0].gpa) });
@@ -1213,6 +1312,7 @@ app.post('/api/admin/assign-advisor', requireRegistrar, async (c) => {
       sql: 'UPDATE students SET advisor_id = ? WHERE id = ?',
       args: [advisorId, studentId],
     });
+    await writeAudit(transaction, auditContext(c), { action: 'student.assign-advisor', targetId: studentId, detail: { advisorId } });
     await transaction.commit();
     return c.json({ success: true });
   } finally {
@@ -1331,7 +1431,7 @@ app.get('/api/messages', requireAuth(), async (c) => {
               UNION ALL
               SELECT m.id, m.sender_id, m.receiver_id, m.content, m.created_at, m.is_read
               FROM messages m WHERE m.sender_id = ? AND m.receiver_id = ?
-              ORDER BY m.id DESC LIMIT 200
+              ORDER BY id DESC LIMIT 200
             ) recent ORDER BY id ASC`,
       args: [me.id, withUser, withUser, me.id],
     });
@@ -1414,6 +1514,9 @@ app.post('/api/chat', requireAuth(), async (c) => {
   const body = await readJsonBody(c);
   const message = requiredMessage(body?.message, 2000);
   const now = Date.now();
+  if (!(await hasAiConsent(c.get('db'), me.id))) {
+    return c.json({ error: 'Accept the AI privacy notice before using the assistant.', code: 'AI_CONSENT_REQUIRED' }, 403);
+  }
 
   const rateLimited = checkChatRateLimit(me.id, now);
   if (rateLimited) {
@@ -1440,13 +1543,16 @@ app.post('/api/chat', requireAuth(), async (c) => {
     let context: AiContext | null = null;
     let fallback = false;
     let reply: string;
+    // Past the daily limit the external model is not called; the local fallback answers.
+    const withinDailyLimit = await consumeAiQuota(db, me.id);
     try {
+      if (!withinDailyLimit) throw new Error('DailyLimitReached');
       context = await buildAiContext(db, me);
       reply = await ai.call(buildGeminiSystemPrompt(context, me.role, me.id, message), message);
       if (exposesInternalAiMaterial(reply)) throw new Error('UnsafeModelOutput');
     } catch (err) {
       const reason = err instanceof Error ? err.name : 'UnknownError';
-      console.warn(`Gemini AI Advisor unavailable (${reason}); serving local fallback.`);
+      if (withinDailyLimit) console.warn(`Gemini AI Advisor unavailable (${reason}); serving local fallback.`);
       fallback = true;
       reply = getDynamicFallbackReply(message, context);
     }
@@ -1457,7 +1563,7 @@ app.post('/api/chat', requireAuth(), async (c) => {
       ],
       'write',
     );
-    return c.json({ reply, fallback });
+    return c.json({ reply, fallback, ...(withinDailyLimit ? {} : { dailyLimit: AI_DAILY_LIMIT }) });
   } finally {
     chatInFlight.delete(me.id);
   }
@@ -1488,19 +1594,23 @@ app.delete('/api/chat/history', requireAuth(), async (c) => {
 app.all('/api/*', (c) => c.json({ error: 'API route not found.', code: 'NOT_FOUND' }, 404));
 
 // ---------------------------------------------------------------------------
-// Cloudflare Cron Triggers
+// Housekeeping
 // ---------------------------------------------------------------------------
 
-/** Scheduled handler: purge expired sessions hourly. Replaces setInterval. */
-export async function scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-  ctx.waitUntil((async () => {
-    const client = getDatabaseClient(env);
-    try {
-      await purgeExpiredSessions(client);
-    } catch (err) {
+/** Hourly: purge expired sessions and AI conversations older than the retention period. Timer is unref'd so it never keeps the process alive. */
+function startHousekeeping(db: Client, env: Env): void {
+  const run = () => {
+    void purgeExpiredSessions(db).catch((err) => {
       console.error('Scheduled session purge failed:', safeErrorSummary(err, env));
-    }
-  })());
+    });
+    void purgeExpiredAiData(db).catch((err) => {
+      console.error('Scheduled AI data purge failed:', safeErrorSummary(err, env));
+    });
+  };
+  const timer = setInterval(run, 60 * 60 * 1000);
+  timer.unref();
+  // Also once shortly after start, so a restarted instance does not wait an hour.
+  setTimeout(run, 30_000).unref();
 }
 
 // ---------------------------------------------------------------------------
@@ -1508,16 +1618,20 @@ export async function scheduled(_event: ScheduledController, env: Env, ctx: Exec
 // ---------------------------------------------------------------------------
 
 /**
- * When this module is run directly in Node.js (not imported by the Workers
- * runtime), start a local HTTP server using Hono's Node adapter.
+ * When this module is run directly (`tsx server.ts` / `npm start`), start the
+ * HTTP server with Hono's Node adapter. Importing it (tests) does not.
+ *
+ * `options.client` lets the PostgreSQL test harness supply an in-process
+ * database (PGlite); DATABASE_URL must still be non-empty so the PostgreSQL
+ * code paths are selected.
  */
-async function startNodeServer(): Promise<void> {
+export async function startNodeServer(options: { client?: Client } = {}): Promise<void> {
   if (typeof process === 'undefined' || !process.versions?.node) return;
-  if (process.env.SAS_WORKER_RUNTIME === '1') return;
   // Only start when run directly (e.g. `tsx server.ts`), not when imported.
   const isDirectRun = process.argv[1]?.endsWith('server.ts') ||
     process.argv[1]?.endsWith('server.js');
-  if (!isDirectRun) return;
+  if (!isDirectRun && !options.client) return;
+  if (options.client) cachedPgClient = options.client;
 
   const env: Env = {
     DATABASE_URL: process.env.DATABASE_URL,
@@ -1525,6 +1639,8 @@ async function startNodeServer(): Promise<void> {
     GEMINI_MODEL: process.env.GEMINI_MODEL,
     APP_ORIGIN: process.env.APP_ORIGIN,
     NODE_ENV: process.env.NODE_ENV,
+    TRUST_PROXY: process.env.TRUST_PROXY,
+    TRUSTED_PROXY_HOPS: process.env.TRUSTED_PROXY_HOPS,
   };
 
   if (env.NODE_ENV === 'production') {
@@ -1558,8 +1674,7 @@ async function startNodeServer(): Promise<void> {
   } else {
     app.get('*', (c) => c.text(
       'Smart Academic Advising API is running on port ' + (process.env.PORT ?? 5173) + '.\n\n' +
-      'For frontend dev with HMR, run `npm run dev:frontend` in another terminal.\n' +
-      'For Workers-compatible local dev, run `npm run cf:dev`.\n',
+      'For the full development stack (API + Vite HMR), run `npm run dev`.\n',
       200,
     ));
   }
@@ -1569,8 +1684,13 @@ async function startNodeServer(): Promise<void> {
   try {
     const { serve } = await import('@hono/node-server');
     // Render requires the web process to listen on all interfaces.
-    const httpServer = serve({ fetch: app.fetch, port, hostname: '0.0.0.0' });
+    // Hono's c.env must carry NODE_ENV/APP_ORIGIN or production-only behaviour
+    // (Secure cookie, HSTS, trusted origin) never activates. The adapter's own
+    // bindings (incoming/outgoing) are kept for getConnInfo.
+    const hostname = process.env.HOST?.trim() || '0.0.0.0';
+    const httpServer = serve({ fetch: (req, bindings) => app.fetch(req, { ...env, ...bindings }), port, hostname });
     startOptionalKeepAlive(env);
+    startHousekeeping(db, env);
     void validateDatabaseAfterBind(db, env);
     process.once('SIGTERM', () => httpServer.close());
     process.once('SIGINT', () => httpServer.close());
@@ -1584,18 +1704,18 @@ async function validateDatabaseAfterBind(db: Client, env: Env): Promise<void> {
   try {
     await db.execute('SELECT COUNT(*) FROM users');
     const version = await db.execute("SELECT value FROM app_metadata WHERE key = 'schema_version'");
-    const expectedSchemaVersion = env.DATABASE_URL ? '7' : '6';
+    const expectedSchemaVersion = env.DATABASE_URL ? POSTGRES_SCHEMA_VERSION : SQLITE_SCHEMA_VERSION;
     if (String(version.rows[0]?.value ?? '') !== expectedSchemaVersion) {
       throw new Error('database schema is out of date');
     }
     await ensurePerformanceIndexes(db);
     if (env.NODE_ENV === 'production') {
       const credentialMode = await db.execute("SELECT value FROM app_metadata WHERE key = 'credential_mode'");
-      if (String(credentialMode.rows[0]?.value ?? '') !== 'official-pdf-scrypt') {
-        throw new Error('database credentials are not synchronized with the official PDF accounts');
+      if (!['initial-password-scrypt', 'official-pdf-scrypt'].includes(String(credentialMode.rows[0]?.value ?? ''))) {
+        throw new Error('database credentials were not created by the setup procedure');
       }
     }
-    await assertOfficialAccountState(db, { checkCredentialHashes: env.NODE_ENV === 'production' });
+    await assertOfficialAccountState(db);
     await purgeExpiredSessions(db);
     console.log('[Startup] Database validation completed.');
   } catch (err) {
@@ -1603,14 +1723,17 @@ async function validateDatabaseAfterBind(db: Client, env: Env): Promise<void> {
       ? 'Restore a verified backup or run an explicit, reviewed schema migration before restarting the service.'
       : 'Run `npm run db:reset` to rebuild the local development database, or set DATABASE_URL for PostgreSQL.';
     console.error(`Startup database validation failed: ${err instanceof Error ? err.message : String(err)}. ${recovery}`);
+    startupFailed = true;
     process.exitCode = 1;
+    // A production instance with an invalid database must not keep serving.
+    if (env.NODE_ENV === 'production') process.exit(1);
   }
 }
 
 /**
- * Keeps a free Render instance awake by requesting its own public health URL.
- * Render sets RENDER_EXTERNAL_URL itself, so no configuration is needed there;
- * KEEPALIVE_URL overrides the address on any other host.
+ * Process-local keep-alive: pings this server's own public URL so a free Render
+ * instance does not go to sleep. Render sets RENDER_EXTERNAL_URL itself;
+ * KEEPALIVE_URL overrides it.
  */
 function startOptionalKeepAlive(env: Env): void {
   const renderUrl = process.env.RENDER_EXTERNAL_URL?.trim();
@@ -1629,15 +1752,14 @@ function startOptionalKeepAlive(env: Env): void {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 10_000);
     void fetch(parsed, { signal: controller.signal, headers: { 'User-Agent': 'smart-advising-keepalive' } })
-      .then((res) => {
-        if (!res.ok) console.warn(`[KeepAlive] Ping returned HTTP ${res.status}.`);
-        return res.body?.cancel();
+      .then((response) => {
+        if (!response.ok) console.warn(`[KeepAlive] Ping returned ${response.status}.`);
       })
       .catch((err) => console.warn('[KeepAlive] Ping failed:', err instanceof Error ? err.message : String(err)))
       .finally(() => clearTimeout(timeout));
   }, intervalMs);
   timer.unref?.();
-  console.log(`[KeepAlive] Pinging ${parsed.origin}${parsed.pathname} every ${Math.round(intervalMs / 1000)}s.`);
+  console.log(`[KeepAlive] Pinging ${parsed.href} every ${Math.round(intervalMs / 1000)}s.`);
   process.once('SIGTERM', () => clearInterval(timer));
   process.once('SIGINT', () => clearInterval(timer));
 }

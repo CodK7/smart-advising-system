@@ -19,6 +19,8 @@ function runProductionReset(databasePath: string, allowInitialSeed = false) {
     cwd: process.cwd(),
     env: {
       ...process.env,
+      SEED_INITIAL_PASSWORD: 'Test-Setup-Password-2026!',
+      SCRYPT_LOG_N: '14',
       NODE_ENV: 'production',
       DATABASE_PATH: databasePath,
       ...(allowInitialSeed ? { SAS_INTERNAL_PRODUCTION_INITIAL_SEED: '1' } : {}),

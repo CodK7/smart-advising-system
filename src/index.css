@@ -67,3 +67,13 @@
     scroll-behavior: auto !important;
   }
 }
+
+/*
+ * Keyboard focus: a visible 2px ring on every interactive element (WCAG 2.4.7).
+ * Elements that define their own focus ring (focus:ring-*) keep it.
+ */
+@layer base {
+  :where(a, button, input, select, textarea, summary, [tabindex]:not([tabindex='-1'])):focus-visible {
+    box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px #1a365d;
+  }
+}

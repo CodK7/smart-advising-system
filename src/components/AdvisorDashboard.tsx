@@ -9,6 +9,8 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import PaginationControls from './Pagination';
+import { usePagination } from './usePagination';
 import { api, ApiError, isAbortError } from '../api';
 import { formatDateTime, translateLevel, translateMajor } from '../utils';
 import type { AdvisorNote, StudentDetail, StudentSummary, User } from '../data';
@@ -105,6 +107,7 @@ const copy = {
 export default function AdvisorDashboard({ language, currentUser }: Props) {
   const t = copy[language];
   const [students, setStudents] = useState<StudentSummary[]>([]);
+  const studentPaging = usePagination(students);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
@@ -137,7 +140,7 @@ export default function AdvisorDashboard({ language, currentUser }: Props) {
 
   return (
     <div className="space-y-5">
-      <p className="text-sm text-slate-500">
+      <p className="text-sm text-slate-600">
         {currentUser.department} · {currentUser.email}
       </p>
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -165,7 +168,7 @@ export default function AdvisorDashboard({ language, currentUser }: Props) {
 
       <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
         {loading ? (
-          <p className="p-8 text-center text-sm text-slate-500" role="status">{t.loading}</p>
+          <p className="p-8 text-center text-sm text-slate-600" role="status">{t.loading}</p>
         ) : error ? (
           <div className="p-8 text-center text-sm text-red-600" role="alert">
             <p>{language === 'ar' ? 'تعذّر تحميل قائمة الطلبة المسندين. تحقق من اتصال الخادم.' : error}</p>
@@ -178,14 +181,34 @@ export default function AdvisorDashboard({ language, currentUser }: Props) {
             </button>
           </div>
         ) : students.length === 0 ? (
-          <p className="p-8 text-center text-sm text-slate-500">
+          <p className="p-8 text-center text-sm text-slate-600">
             {t.none}
           </p>
         ) : (
-          <div className="overflow-x-auto">
+          <>
+          <ul className="md:hidden divide-y divide-slate-100" aria-label={t.name}>
+            {studentPaging.pageItems.map((s) => {
+              const risk = s.gpa < AT_RISK_GPA;
+              return (
+                <li key={s.id} className="flex items-start justify-between gap-3 px-3 py-3">
+                  <div className="min-w-0">
+                    <p className="font-medium text-slate-800 break-words">{s.name}</p>
+                    <p className="font-mono text-xs text-slate-600" dir="ltr">{s.id}</p>
+                    <p className="text-xs text-slate-600">{translateMajor(s.major, language)} · {translateLevel(s.level, language)}</p>
+                    <button type="button" onClick={() => setOpenStudent(s.id)} className="mt-1 text-xs font-semibold text-[#1A365D] hover:underline">{t.view}</button>
+                  </div>
+                  <div className="shrink-0 text-end">
+                    <p className={`font-bold tabular-nums ${risk ? 'text-red-700' : 'text-emerald-700'}`}>{s.gpa.toFixed(2)}</p>
+                    <Badge tone={risk ? 'danger' : 'success'}>{risk ? t.statusAtRisk : t.statusGood}</Badge>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+          <div className="hidden md:block overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
-                <tr className="bg-slate-50 text-slate-500 text-[11px] uppercase tracking-wide">
+                <tr className="bg-slate-50 text-slate-600 text-xs uppercase tracking-wide">
                   <th className="text-start font-semibold px-3 py-2">{t.name}</th>
                   <th className="text-start font-semibold px-3 py-2 hidden sm:table-cell">{t.id}</th>
                   <th className="text-start font-semibold px-3 py-2 hidden md:table-cell">{t.major}</th>
@@ -196,7 +219,7 @@ export default function AdvisorDashboard({ language, currentUser }: Props) {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100">
-                {students.map((s) => {
+                {studentPaging.pageItems.map((s) => {
                   const risk = s.gpa < AT_RISK_GPA;
                   return (
                     <tr
@@ -205,9 +228,9 @@ export default function AdvisorDashboard({ language, currentUser }: Props) {
                     >
                       <td className="px-3 py-2.5 font-medium text-slate-800">
                         <span className="block truncate max-w-[180px]">{s.name}</span>
-                        <span className="sm:hidden text-[11px] text-slate-400 font-mono">{s.id}</span>
+                        <span className="sm:hidden text-xs text-slate-600 font-mono">{s.id}</span>
                       </td>
-                      <td className="px-3 py-2.5 font-mono text-xs text-slate-500 hidden sm:table-cell">
+                      <td className="px-3 py-2.5 font-mono text-xs text-slate-600 hidden sm:table-cell">
                         {s.id}
                       </td>
                       <td className="px-3 py-2.5 text-slate-600 hidden md:table-cell">
@@ -220,7 +243,7 @@ export default function AdvisorDashboard({ language, currentUser }: Props) {
                       </td>
                       <td className="px-3 py-2.5">
                         <span
-                          className={`font-bold tabular-nums ${risk ? 'text-red-600' : 'text-emerald-600'}`}
+                          className={`font-bold tabular-nums ${risk ? 'text-red-600' : 'text-emerald-700'}`}
                         >
                           {s.gpa.toFixed(2)}
                         </span>
@@ -247,6 +270,8 @@ export default function AdvisorDashboard({ language, currentUser }: Props) {
               </tbody>
             </table>
           </div>
+          <PaginationControls language={language} page={studentPaging.page} pageCount={studentPaging.pageCount} total={studentPaging.total} onPage={studentPaging.setPage} />
+          </>
         )}
       </div>
 
@@ -279,12 +304,12 @@ function MetricCard({
   const tones = {
     brand: 'text-[#1A365D] bg-[#1A365D]/10',
     danger: 'text-red-600 bg-red-50',
-    success: 'text-emerald-600 bg-emerald-50',
+    success: 'text-emerald-700 bg-emerald-50',
   } as const;
   const values = {
     brand: 'text-[#1A365D]',
     danger: 'text-red-600',
-    success: 'text-emerald-600',
+    success: 'text-emerald-700',
   } as const;
 
   return (
@@ -293,8 +318,8 @@ function MetricCard({
         {icon}
       </span>
       <div className="min-w-0">
-        <p className="text-xs font-semibold text-slate-500 truncate">{label}</p>
-        {sub && <p className="text-[10px] text-slate-400 truncate">{sub}</p>}
+        <p className="text-xs font-semibold text-slate-600 truncate">{label}</p>
+        {sub && <p className="text-xs text-slate-600 truncate">{sub}</p>}
       </div>
       <p className={`ms-auto text-2xl font-bold tabular-nums ${values[tone]}`}>{value}</p>
     </div>
@@ -308,7 +333,7 @@ function Badge({ tone, children }: { tone: 'danger' | 'success'; children: React
       : 'bg-emerald-50 text-emerald-700 border-emerald-200';
   return (
     <span
-      className={`inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold border whitespace-nowrap ${cls}`}
+      className={`inline-block px-2 py-0.5 rounded-full text-xs font-semibold border whitespace-nowrap ${cls}`}
     >
       {children}
     </span>
@@ -520,14 +545,14 @@ function StudentDrawer({
             <h2 id={dialogTitleId} className="font-bold text-[#1A365D] truncate">
               {detail?.profile.name ?? t.loading}
             </h2>
-            <p className="text-xs text-slate-500 font-mono">{studentId}</p>
+            <p className="text-xs text-slate-600 font-mono">{studentId}</p>
           </div>
           <button
             ref={closeButtonRef}
             type="button"
             onClick={onClose}
             aria-label={t.close}
-            className="p-1.5 text-slate-400 hover:text-slate-700 rounded-lg hover:bg-slate-100"
+            className="p-1.5 text-slate-600 hover:text-slate-700 rounded-lg hover:bg-slate-100"
           >
             <X size={18} />
           </button>
@@ -535,7 +560,7 @@ function StudentDrawer({
 
         <div className="p-5 space-y-5">
           {loading ? (
-            <p className="text-sm text-slate-500 flex items-center gap-2" role="status">
+            <p className="text-sm text-slate-600 flex items-center gap-2" role="status">
               <Loader2 size={14} className="animate-spin" /> {t.loading}
             </p>
           ) : error ? (
@@ -566,17 +591,17 @@ function StudentDrawer({
 
               <section className="grid grid-cols-2 gap-3">
                 <div className="bg-white rounded-xl border border-slate-200 p-4">
-                  <p className="text-xs font-semibold text-slate-500">{t.completed}</p>
-                  <p className="text-2xl font-bold text-emerald-600 tabular-nums">
+                  <p className="text-xs font-semibold text-slate-600">{t.completed}</p>
+                  <p className="text-2xl font-bold text-emerald-700 tabular-nums">
                     {completed.length}
-                    <span className="text-sm text-slate-400 font-normal">
+                    <span className="text-sm text-slate-600 font-normal">
                       {' '}
                       {t.of} {plan.length}
                     </span>
                   </p>
                 </div>
                 <div className="bg-white rounded-xl border border-slate-200 p-4">
-                  <p className="text-xs font-semibold text-slate-500">{t.remaining}</p>
+                  <p className="text-xs font-semibold text-slate-600">{t.remaining}</p>
                   <p className="text-2xl font-bold text-[#1A365D] tabular-nums">{remaining.length}</p>
                 </div>
               </section>
@@ -585,7 +610,7 @@ function StudentDrawer({
                 <section className="bg-white rounded-xl border border-slate-200 p-4">
                   <div className="flex items-center justify-between mb-3">
                     <h3 className="text-sm font-bold text-[#1A365D]">{t.recommendations}</h3>
-                    <span className="text-[11px] text-slate-500">
+                    <span className="text-xs text-slate-600">
                       {t.nextTerm}: {detail.advising.nextTerm} · {t.creditCap}:{' '}
                       {detail.advising.creditCap}
                     </span>
@@ -598,7 +623,7 @@ function StudentDrawer({
                       >
                         <span className="font-mono text-xs text-[#1A365D] shrink-0">{c.code}</span>
                         <span className="text-slate-700 truncate flex-1">{c.title}</span>
-                        <span className="text-[11px] text-slate-400 shrink-0">
+                        <span className="text-xs text-slate-600 shrink-0">
                           {c.credits} {t.credits}
                         </span>
                       </li>
@@ -611,7 +636,7 @@ function StudentDrawer({
                       <ul className="space-y-1">
                         {detail.advising.blocked.slice(0, 6).map((c) => (
                           <li key={c.code} className="text-xs text-slate-600">
-                            <span className="font-mono text-slate-500">{c.code}</span> —{' '}
+                            <span className="font-mono text-slate-600">{c.code}</span> —{' '}
                             <span className="text-amber-700">{c.blockedBy.join(', ')}</span>
                           </li>
                         ))}
@@ -663,9 +688,9 @@ function StudentDrawer({
                 )}
                 <ul className="mt-4 space-y-2" aria-busy={notesLoading}>
                   {notesLoading ? (
-                    <li className="text-xs text-slate-400" role="status">{t.loading}</li>
+                    <li className="text-xs text-slate-600" role="status">{t.loading}</li>
                   ) : notes.length === 0 && !notesError ? (
-                    <li className="text-xs text-slate-400">{t.noNotes}</li>
+                    <li className="text-xs text-slate-600">{t.noNotes}</li>
                   ) : null}
                   {notes.map((n) => (
                     <li key={n.id} className="bg-slate-50 rounded-lg p-3 text-sm">
@@ -683,7 +708,7 @@ function StudentDrawer({
                           <Trash2 size={14} />
                         </button>
                       </div>
-                      <p className="text-[11px] text-slate-400 mt-1.5">
+                      <p className="text-xs text-slate-600 mt-1.5">
                         {n.advisor_name} · {formatDateTime(n.created_at, language)}
                       </p>
                     </li>
@@ -710,10 +735,10 @@ function Field({
   tone?: 'danger' | 'success';
 }) {
   const color =
-    tone === 'danger' ? 'text-red-600' : tone === 'success' ? 'text-emerald-600' : 'text-slate-800';
+    tone === 'danger' ? 'text-red-600' : tone === 'success' ? 'text-emerald-700' : 'text-slate-800';
   return (
     <div className="min-w-0">
-      <dt className="text-[11px] font-semibold text-slate-400 uppercase tracking-wide">{label}</dt>
+      <dt className="text-xs font-semibold text-slate-600 uppercase tracking-wide">{label}</dt>
       <dd className={`font-semibold truncate ${mono ? 'font-mono text-xs' : ''} ${color}`}>
         {value}
       </dd>

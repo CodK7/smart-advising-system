@@ -9,7 +9,10 @@ import { loadEnvironment } from './load-env.mjs';
 
 loadEnvironment();
 
-const EXPECTED_SCHEMA_VERSION = '6';
+// Keep in sync with SQLITE_SCHEMA_VERSION in database/migrate.ts.
+const EXPECTED_SCHEMA_VERSION = '8';
+const MIGRATABLE_FROM = ['6', '7'];
+const ACCEPTED_CREDENTIAL_MODES = new Set(['initial-password-scrypt', 'official-pdf-scrypt', 'test-fixture-scrypt']);
 const configuredPath = process.env.DATABASE_PATH?.trim() || 'database.sqlite';
 if (configuredPath.includes('\0')) throw new Error('DATABASE_PATH contains an invalid null byte.');
 if (/^[a-z][a-z\d+.-]*:/i.test(configuredPath) && !/^[a-z]:[\\/]/i.test(configuredPath)) {
@@ -46,11 +49,17 @@ if (databaseExists) {
   const check = spawnSync(process.execPath, ['--input-type=module', '--eval', versionCheck], {
     encoding: 'utf8',
   });
-  const [schemaVersion, credentialMode, identitySealed] = check.stdout.trim().split('|');
+  let [schemaVersion, credentialMode, identitySealed] = check.stdout.trim().split('|');
+  if (check.status === 0 && MIGRATABLE_FROM.includes(schemaVersion) && identitySealed === '1') {
+    // Additive in-place migration (backs the file up first); never a rebuild.
+    const migration = spawnSync(process.execPath, ['--import', 'tsx', 'database/migrate.ts'], { stdio: 'inherit', shell: false });
+    if (migration.status !== 0) process.exit(migration.status ?? 1);
+    schemaVersion = EXPECTED_SCHEMA_VERSION;
+  }
   const ready = check.status === 0 &&
     schemaVersion === EXPECTED_SCHEMA_VERSION &&
     identitySealed === '1' &&
-    (process.env.NODE_ENV !== 'production' || credentialMode === 'official-pdf-scrypt');
+    (process.env.NODE_ENV !== 'production' || ACCEPTED_CREDENTIAL_MODES.has(credentialMode));
   if (ready) {
     console.log(`[DB] ${displayPath} is ready (schema ${EXPECTED_SCHEMA_VERSION}).`);
     process.exit(0);

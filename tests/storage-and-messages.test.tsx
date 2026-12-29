@@ -24,7 +24,7 @@ vi.mock('../src/api', async (importOriginal) => {
 
 const student: User = {
   id: 'S26s3216',
-  name: 'Azaa Hamed',
+  name: 'Test User',
   email: '26s3216@utas.edu.om',
   department: 'Information Technology',
   role: 'Student',
@@ -54,7 +54,7 @@ describe('safe browser state and message rendering', () => {
   });
 
   it('renders untrusted message text without creating executable markup', async () => {
-    vi.mocked(api.contacts).mockResolvedValue([{ id: '82e29746', name: 'Maha Alazri', email: '82e29746@utas.edu.om', department: 'IT', role: 'Advisor' }]);
+    vi.mocked(api.contacts).mockResolvedValue([{ id: '82e29746', name: 'مرشد 1', email: '82e29746@utas.edu.om', department: 'IT', role: 'Advisor' }]);
     vi.mocked(api.messages).mockResolvedValue([{
       id: 1,
       sender_id: '82e29746',
@@ -95,8 +95,8 @@ describe('safe browser state and message rendering', () => {
       resolveSecond = resolve;
     });
     vi.mocked(api.contacts).mockResolvedValue([
-      { id: '82e29746', name: 'Maha Alazri', email: '82e29746@utas.edu.om', department: 'IT', role: 'Advisor' },
-      { id: '82e29747', name: 'Mohamed Al-Balushi', email: '82e29747@utas.edu.om', department: 'IT', role: 'Advisor' },
+      { id: '82e29746', name: 'مرشد 1', email: '82e29746@utas.edu.om', department: 'IT', role: 'Advisor' },
+      { id: '82e29747', name: 'مرشد 2', email: '82e29747@utas.edu.om', department: 'IT', role: 'Advisor' },
     ]);
     vi.mocked(api.messages).mockImplementation((withUser) =>
       withUser === '82e29746' ? first : second,
@@ -131,7 +131,7 @@ describe('safe browser state and message rendering', () => {
     vi.useFakeTimers();
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' });
     vi.mocked(api.contacts).mockResolvedValue([
-      { id: '82e29746', name: 'Maha Alazri', email: '82e29746@utas.edu.om', department: 'IT', role: 'Advisor' },
+      { id: '82e29746', name: 'مرشد 1', email: '82e29746@utas.edu.om', department: 'IT', role: 'Advisor' },
     ]);
     vi.mocked(api.messages).mockResolvedValue([{
       id: 1,

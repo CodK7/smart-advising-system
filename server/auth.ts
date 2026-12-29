@@ -14,10 +14,14 @@
  * router in server.ts wires into HTTP routes.
  */
 
+import { writeAudit, type AuditContext } from './audit.js';
 import type { Client, InStatement, ResultSet, Row, Transaction } from '../database/sqlite.js';
 import {
+  generateTemporaryPassword,
+  hashSecret,
   hashSessionToken,
   newSessionToken,
+  validatePasswordStrength,
   verifySecret,
 } from './crypto.js';
 
@@ -55,6 +59,10 @@ export interface SessionUser {
   phone: string | null;
   department: string;
   role: ApplicationRole;
+  /** True until the user replaces an issued (initial or reset) password. */
+  mustChangePassword: boolean;
+  /** True once the user accepted the AI privacy notice. */
+  aiConsent: boolean;
 }
 
 /**
@@ -132,9 +140,9 @@ async function insertSession(db: SessionStore, token: string, userId: string): P
 
 export async function resolveSession(db: Client, token: string): Promise<SessionUser | null> {
   const rs = await db.execute({
-    sql: `SELECT u.id, u.name, u.email, u.phone, u.department, u.role
+    sql: `SELECT u.id, u.name, u.email, u.phone, u.department, u.role, u.must_change_password, u.ai_consent_at
           FROM sessions s JOIN users u ON u.id = s.user_id
-          WHERE s.token = ? AND s.expires_at > datetime('now')`,
+          WHERE s.token = ? AND s.expires_at > datetime('now') AND u.is_active = 1`,
     args: [hashSessionToken(token)],
   });
   if (rs.rows.length === 0) return null;
@@ -153,6 +161,8 @@ function sessionUserFromRow(row: Row): SessionUser {
     phone: row.phone === null ? null : String(row.phone),
     department: String(row.department),
     role: role as ApplicationRole,
+    mustChangePassword: false, // password changes are disabled
+    aiConsent: row.ai_consent_at !== null && row.ai_consent_at !== undefined,
   };
 }
 
@@ -199,10 +209,10 @@ export async function performLogin(
   }
 
   const rs = await db.execute({
-    sql: `SELECT id, name, email, phone, department, role, password_hash
+    sql: `SELECT id, name, email, phone, department, role, password_hash, must_change_password, is_active, ai_consent_at
           FROM users WHERE id = ? COLLATE NOCASE
           UNION ALL
-          SELECT id, name, email, phone, department, role, password_hash
+          SELECT id, name, email, phone, department, role, password_hash, must_change_password, is_active, ai_consent_at
           FROM users WHERE email = ? COLLATE NOCASE
           LIMIT 1`,
     args: [normalizedIdentifier, normalizedIdentifier],
@@ -214,7 +224,8 @@ export async function performLogin(
   // username costs the same time as a bad password (no user enumeration).
   const ok = await verifySecret(password, userRow?.password_hash as string | undefined);
 
-  if (!userRow || !ok) {
+  // A disabled account is indistinguishable from a wrong password.
+  if (!userRow || !ok || Number(userRow.is_active) !== 1) {
     return { error: 'INVALID_CREDENTIALS' };
   }
 
@@ -232,4 +243,131 @@ export async function purgeExpiredSessions(db: Client) {
 /** Delete a specific session by its token hash. */
 export async function deleteSession(db: Client, token: string) {
   await db.execute({ sql: 'DELETE FROM sessions WHERE token = ?', args: [hashSessionToken(token)] });
+}
+
+// ---------------------------------------------------------------------------
+// Credential management (separate from the immutable official identity)
+// ---------------------------------------------------------------------------
+
+export type PasswordChangeResult =
+  | { ok: true }
+  | { ok: false; code: string; message?: string };
+
+/**
+ * Change the caller's own password. Requires the current password, enforces
+ * the strength policy, clears the forced-change flag, and ends every other
+ * session of the account (the current one, `keepToken`, stays signed in).
+ */
+export async function changeOwnPassword(
+  db: Client,
+  userId: string,
+  currentPassword: string,
+  newPassword: string,
+  keepToken: string | null,
+  audit: AuditContext,
+): Promise<PasswordChangeResult> {
+  const rs = await db.execute({ sql: 'SELECT password_hash FROM users WHERE id = ? AND is_active = 1', args: [userId] });
+  if (rs.rows.length === 0) return { ok: false, code: 'ACCOUNT_NOT_FOUND' };
+  const currentOk = await verifySecret(currentPassword, String(rs.rows[0].password_hash));
+  if (!currentOk) return { ok: false, code: 'INVALID_CURRENT_PASSWORD' };
+  const weakness = validatePasswordStrength(newPassword);
+  if (weakness) return { ok: false, code: weakness.code, message: weakness.message };
+  if (newPassword === currentPassword) return { ok: false, code: 'PASSWORD_UNCHANGED' };
+
+  const hash = await hashSecret(newPassword);
+  const transaction = await db.transaction('write');
+  try {
+    await transaction.execute({
+      sql: `UPDATE users SET password_hash = ?, must_change_password = 0, password_changed_at = datetime('now') WHERE id = ?`,
+      args: [hash, userId],
+    });
+    await transaction.execute({
+      sql: 'DELETE FROM sessions WHERE user_id = ? AND token <> ?',
+      args: [userId, keepToken ? hashSessionToken(keepToken) : ''],
+    });
+    await writeAudit(transaction, audit, { action: 'password.change', targetId: userId });
+    await transaction.commit();
+  } finally {
+    transaction.close();
+  }
+  return { ok: true };
+}
+
+/**
+ * System-admin reset: sets a fresh random temporary password, forces a change
+ * at next login and ends the account's sessions. The plaintext is returned to
+ * the caller once and never stored.
+ */
+export async function adminResetPassword(
+  db: Client,
+  targetId: string,
+  audit: AuditContext,
+): Promise<{ ok: true; temporaryPassword: string } | { ok: false; code: 'ACCOUNT_NOT_FOUND' }> {
+  const temporaryPassword = generateTemporaryPassword();
+  const hash = await hashSecret(temporaryPassword);
+  const transaction = await db.transaction('write');
+  try {
+    const updated = await transaction.execute({
+      sql: `UPDATE users SET password_hash = ?, must_change_password = 1, password_changed_at = datetime('now') WHERE id = ?`,
+      args: [hash, targetId],
+    });
+    if (updated.rowsAffected === 0) return { ok: false, code: 'ACCOUNT_NOT_FOUND' };
+    await transaction.execute({ sql: 'DELETE FROM sessions WHERE user_id = ?', args: [targetId] });
+    await writeAudit(transaction, audit, { action: 'password.reset', targetId });
+    await transaction.commit();
+  } finally {
+    transaction.close();
+  }
+  return { ok: true, temporaryPassword };
+}
+
+/** Disable or re-enable an account. Disabling also ends its sessions. */
+export async function setAccountActive(
+  db: Client,
+  targetId: string,
+  active: boolean,
+  audit: AuditContext,
+): Promise<{ ok: true } | { ok: false; code: 'ACCOUNT_NOT_FOUND' | 'LAST_SYSTEM_ADMIN' }> {
+  const transaction = await db.transaction('write');
+  try {
+    const target = await transaction.execute({ sql: 'SELECT role FROM users WHERE id = ?', args: [targetId] });
+    if (target.rows.length === 0) return { ok: false, code: 'ACCOUNT_NOT_FOUND' };
+    if (!active && String(target.rows[0].role) === 'System Admin') {
+      const others = await transaction.execute({
+        sql: "SELECT COUNT(*) AS c FROM users WHERE role = 'System Admin' AND is_active = 1 AND id <> ?",
+        args: [targetId],
+      });
+      if (Number(others.rows[0].c) === 0) return { ok: false, code: 'LAST_SYSTEM_ADMIN' };
+    }
+    await transaction.execute({ sql: 'UPDATE users SET is_active = ? WHERE id = ?', args: [active ? 1 : 0, targetId] });
+    if (!active) await transaction.execute({ sql: 'DELETE FROM sessions WHERE user_id = ?', args: [targetId] });
+    await writeAudit(transaction, audit, { action: active ? 'account.enable' : 'account.disable', targetId });
+    await transaction.commit();
+  } finally {
+    transaction.close();
+  }
+  return { ok: true };
+}
+
+export interface ManagedAccount {
+  id: string;
+  name: string;
+  email: string;
+  role: ApplicationRole;
+  isActive: boolean;
+  mustChangePassword: boolean;
+}
+
+export async function listManagedAccounts(db: Client): Promise<ManagedAccount[]> {
+  const rs = await db.execute(
+    'SELECT id, name, email, role, is_active, must_change_password FROM users ORDER BY role, id',
+  );
+  return rs.rows.map((row) => ({
+    id: String(row.id),
+    name: String(row.name),
+    email: String(row.email),
+    role: String(row.role) as ApplicationRole,
+    isActive: Number(row.is_active) === 1,
+    mustChangePassword: false, // password changes are disabled
+  }));
 }

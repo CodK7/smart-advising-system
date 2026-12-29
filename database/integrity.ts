@@ -16,7 +16,6 @@ import {
 const USER_ID = /^[A-Za-z0-9]{5,20}$/;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const PHONE = /^\+?[0-9]{7,15}$/;
-const PASSWORD_HASH = /^scrypt\$[0-9a-f]{32}\$[0-9a-f]{128}$/i;
 const OFFICIAL_ROLES = new Set(['System Admin', 'Registrar Admin', 'Student Affairs Admin', 'Advisor', 'Student']);
 const COURSE_CODE = /^(?:[A-Z]{2,8}\d{4}|GENELEC\d+|MAJELEC\d+)$/;
 
@@ -61,7 +60,6 @@ export function datasetIntegrityErrors(): string[] {
     if (!person.name.trim()) errors.push(`empty user name: ${person.id}`);
     if (!EMAIL.test(person.email)) errors.push(`invalid email: ${person.id}`);
     if (person.phone !== null && !PHONE.test(person.phone)) errors.push(`invalid phone: ${person.id}`);
-    if (!PASSWORD_HASH.test(person.passwordHash)) errors.push(`invalid password hash: ${person.id}`);
     const role = 'role' in person ? person.role : 'Student';
     if (!OFFICIAL_ROLES.has(role)) errors.push(`invalid role: ${person.id} -> ${role}`);
   }

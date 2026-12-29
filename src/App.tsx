@@ -5,6 +5,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import LoginPortal from './components/LoginPortal';
+import ChangePasswordForm from './components/ChangePasswordForm';
 import Dashboard from './components/Dashboard';
 import { api, ApiError, isAbortError } from './api';
 import type { User } from './data';
@@ -127,7 +128,7 @@ export default function App() {
   if (isLoading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-slate-50">
-        <div className="flex items-center gap-3 text-slate-500" role="status" aria-live="polite">
+        <div className="flex items-center gap-3 text-slate-600" role="status" aria-live="polite">
           <span className="w-4 h-4 rounded-full border-2 border-slate-300 border-t-slate-600 animate-spin" aria-hidden />
           <span>{language === 'ar' ? 'جارٍ التحميل…' : 'Loading…'}</span>
         </div>
@@ -171,9 +172,22 @@ export default function App() {
     );
   }
 
-  // The mandatory password change that used to sit here has been removed.
-  // A successful sign-in goes directly to the role's dashboard (Dashboard
-  // renders the student, advisor, or admin view from currentUser.role).
+  if (currentUser.mustChangePassword) {
+    return (
+      <>
+        {languageToggle}
+        <ChangePasswordForm
+          language={language}
+          forced
+          onChanged={() => setCurrentUser({ ...currentUser, mustChangePassword: false })}
+          onLogout={handleLogout}
+        />
+      </>
+    );
+  }
+
+  // A successful sign-in goes to the role's dashboard (Dashboard renders the
+  // student, advisor, or admin view from currentUser.role).
   return (
     <>
       {languageToggle}

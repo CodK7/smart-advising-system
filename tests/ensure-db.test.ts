@@ -17,6 +17,8 @@ describe('database startup safety', () => {
         encoding: 'utf8',
         env: {
           ...process.env,
+          SEED_INITIAL_PASSWORD: 'Test-Setup-Password-2026!',
+          SCRYPT_LOG_N: '14',
           APP_ORIGIN: 'https://advising.example.edu',
           DATABASE_PATH: databasePath,
           NODE_ENV: 'production',

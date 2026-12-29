@@ -35,8 +35,9 @@ if not exist "node_modules\" (
   echo [1/2] Dependencies are already installed.
 )
 
-echo [2/2] Starting the application at http://localhost:5173
-echo Use the official email and password from the approved login PDF.
+echo [2/2] Starting the API (port 3001) and the web app at http://localhost:5173
+echo The first run creates the local database.
+echo Sign in with the demo accounts listed in "Login data.pdf".
 echo Keep this window open while using the system.
 echo.
 start "" /b cmd /c "ping -n 7 127.0.0.1 >nul & start "" http://localhost:5173"

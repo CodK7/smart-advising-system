@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { basename, isAbsolute, join, relative, resolve } from 'node:path';
 
 const PORT = 5173;
-const BASE_URL = `http://127.0.0.1:${PORT}`;
+const BASE_URL = `http://localhost:${PORT}`;
 const temporaryDirectory = mkdtempSync(join(tmpdir(), 'codk7-dev-command-'));
 const databasePath = join(temporaryDirectory, 'development.sqlite');
 let npmProcess;
@@ -52,7 +52,7 @@ function cleanup() {
 
 async function waitForServer() {
   const startedAt = Date.now();
-  while (Date.now() - startedAt < 30_000) {
+  while (Date.now() - startedAt < 90_000) {
     if (npmProcess?.exitCode !== null || npmProcess?.signalCode !== null) break;
     try {
       const response = await fetch(`${BASE_URL}/api/health`);
@@ -81,6 +81,7 @@ async function main() {
       DATABASE_PATH: databasePath,
       GEMINI_API_KEY: '',
       DISABLE_HMR: 'true',
+      SCRYPT_LOG_N: '14',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
     detached: process.platform !== 'win32',

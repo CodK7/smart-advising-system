@@ -137,6 +137,9 @@ async function apiStatus(page, path, options = undefined) {
 
 async function assertAdvisorComposerAligned(page, language = 'en') {
   const arabic = language === 'ar';
+  // First use shows the AI privacy notice; accept it to reach the composer.
+  const accept = page.getByRole('button', { name: arabic ? 'أوافق وأبدأ' : 'I agree, continue' });
+  if (await accept.count()) await accept.click();
   const input = page.getByRole('textbox', { name: arabic ? 'رسالة إلى المستشار الذكي' : 'Message the AI advisor' });
   const send = page.getByRole('button', { name: arabic ? 'إرسال الرسالة' : 'Send message' });
   await input.waitFor();
@@ -170,6 +173,7 @@ async function main() {
     DATABASE_PATH: databasePath,
     DISABLE_HMR: 'true',
     SAS_INTERNAL_TEST_PASSWORD_HASH: passwordHash,
+    SCRYPT_LOG_N: '14',
   };
   execFileSync(process.execPath, ['--import', 'tsx', 'database/seed.ts'], {
     stdio: 'ignore',

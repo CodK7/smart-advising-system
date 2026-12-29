@@ -14,6 +14,8 @@ import type {
   Transcript,
   UniversitySettings,
   User,
+  ManagedAccount,
+  AuditEntry,
 } from './data';
 
 export { ApiError };
@@ -95,6 +97,13 @@ const serverApi = {
   login: (identifier: string, password: string, signal?: AbortSignal) =>
     post<{ user: User }>('/api/login', { identifier, password }, signal),
   logout: (signal?: AbortSignal) => post<{ success: true }>('/api/logout', undefined, signal),
+  changePassword: (currentPassword: string, newPassword: string, signal?: AbortSignal) =>
+    post<{ success: true }>('/api/account/password', { currentPassword, newPassword }, signal),
+  accounts: (signal?: AbortSignal) => get<{ accounts: ManagedAccount[] }>('/api/admin/accounts', signal),
+  resetAccountPassword: (id: string, signal?: AbortSignal) =>
+    post<{ temporaryPassword: string }>(`/api/admin/accounts/${encodeURIComponent(id)}/reset-password`, undefined, signal),
+  setAccountActive: (id: string, active: boolean, signal?: AbortSignal) =>
+    post<{ success: true }>(`/api/admin/accounts/${encodeURIComponent(id)}/active`, { active }, signal),
 
   profile: (studentId: string, signal?: AbortSignal) =>
     get<StudentProfile>(`/api/student/${encodeURIComponent(studentId)}/profile`, signal),
@@ -142,8 +151,12 @@ const serverApi = {
     post<{ success: true }>('/api/messages/read', { senderId }, signal),
 
   chat: (message: string, signal?: AbortSignal) =>
-    post<{ reply: string; fallback: boolean }>('/api/chat', { message }, signal),
+    post<{ reply: string; fallback: boolean; dailyLimit?: number }>('/api/chat', { message }, signal),
   chatHistory: (signal?: AbortSignal) => get<{ id: number; role: 'user' | 'assistant'; content: string; created_at: string }[]>('/api/chat/history', signal),
+  setAiConsent: (accepted: boolean, signal?: AbortSignal) =>
+    post<{ success: true; aiConsent: boolean }>('/api/account/ai-consent', { accepted }, signal),
+  auditLog: (before?: number, signal?: AbortSignal) =>
+    get<{ entries: AuditEntry[]; nextBefore: number | null }>(`/api/admin/audit?limit=50${before ? `&before=${before}` : ''}`, signal),
   clearChatHistory: (signal?: AbortSignal) =>
     request<{ success: true }>('/api/chat/history', { method: 'DELETE', signal }),
 };

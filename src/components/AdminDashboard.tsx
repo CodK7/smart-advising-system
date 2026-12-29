@@ -3,6 +3,9 @@ import { AlertTriangle, RotateCcw, Send, Bot, CheckCircle2, TrendingUp } from 'l
 import MessagesView from './MessagesView';
 import Markdown from './Markdown';
 import PageInfo from './PageInfo';
+import AiPrivacyNotice, { AiConsentWithdraw } from './AiPrivacyNotice';
+import PaginationControls from './Pagination';
+import { usePagination } from './usePagination';
 import { api, ApiError, isAbortError } from '../api';
 import { clampPercent, courseTitle, translateLevel, translateMajor } from '../utils';
 import type { TabId } from './Dashboard';
@@ -31,7 +34,7 @@ const Card: React.FC<{ title?: string; children: React.ReactNode; className?: st
   <section className={`bg-white rounded-xl border border-slate-200 ${className}`}>
     {title && (
       <div className="px-5 py-4 border-b border-slate-200 bg-slate-50 rounded-t-xl">
-        <h3 className="font-bold text-[#1A365D] text-sm">{title}</h3>
+        <h2 className="font-bold text-[#1A365D] text-sm">{title}</h2>
       </div>
     )}
     <div className={title ? '' : 'p-5'}>{children}</div>
@@ -46,6 +49,7 @@ export default function AdminDashboard({ activeTab, language, currentUser }: Adm
   const canAssignAdvisor = canManageAcademicRecords;
 
   const [students, setStudents] = useState<StudentSummary[]>([]);
+  const studentPaging = usePagination(students);
   const [advisors, setAdvisors] = useState<StaffMember[]>([]);
   const [stats, setStats] = useState<AdminStats | null>(null);
   const [loading, setLoading] = useState(true);
@@ -66,6 +70,7 @@ export default function AdminDashboard({ activeTab, language, currentUser }: Adm
   const [chatHistoryLoading, setChatHistoryLoading] = useState(true);
   const [isChatLoading, setIsChatLoading] = useState(false);
   const [chatError, setChatError] = useState('');
+  const [aiConsent, setAiConsent] = useState(Boolean(currentUser.aiConsent));
   const [bookMajor, setBookMajor] = useState('');
   const [books, setBooks] = useState<Book[] | null>(null);
   const [booksError, setBooksError] = useState('');
@@ -256,8 +261,13 @@ export default function AdminDashboard({ activeTab, language, currentUser }: Adm
     const controller = new AbortController();
     chatAbortRef.current = controller;
     try {
-      const { reply } = await api.chat(message, controller.signal);
+      const { reply, dailyLimit } = await api.chat(message, controller.signal);
       if (!chatMountedRef.current || controller.signal.aborted) return;
+      if (dailyLimit) {
+        setChatError(ar
+          ? `وصلت إلى الحد اليومي (${dailyLimit} رسالة). تُعرض الإجابات المحلية فقط حتى الغد.`
+          : `Daily limit reached (${dailyLimit} messages). Only local answers are shown until tomorrow.`);
+      }
       setChatLog((previous) => [
         ...previous,
         { id: `${localId}-reply`, sender: 'system', text: reply },
@@ -301,7 +311,7 @@ export default function AdminDashboard({ activeTab, language, currentUser }: Adm
     }
   };
 
-  if (loading) return <p className="text-center text-slate-500 py-10" role="status">{ar ? 'جارٍ التحميل…' : 'Loading…'}</p>;
+  if (loading) return <p className="text-center text-slate-600 py-10" role="status">{ar ? 'جارٍ التحميل…' : 'Loading…'}</p>;
   if (error) {
     return (
       <div className="bg-red-50 border border-red-200 text-red-700 rounded-xl p-6" role="alert">
@@ -356,20 +366,50 @@ export default function AdminDashboard({ activeTab, language, currentUser }: Adm
                 value: stats?.atRiskStudents,
                 tone: 'text-red-600',
               },
-              { label: ar ? 'متوسط المعدل' : 'Average GPA', value: stats?.averageGpa, tone: 'text-emerald-600' },
+              { label: ar ? 'متوسط المعدل' : 'Average GPA', value: stats?.averageGpa, tone: 'text-emerald-700' },
             ].map((s) => (
               <div key={s.label} className="bg-white rounded-xl border border-slate-200 p-4">
-                <p className="text-xs text-slate-500 mb-1">{s.label}</p>
+                <p className="text-xs text-slate-600 mb-1">{s.label}</p>
                 <p className={`text-2xl font-bold ${s.tone}`}>{s.value ?? '—'}</p>
               </div>
             ))}
           </div>
 
           <Card title={ar ? 'قائمة الطلاب' : 'Students'}>
-            <div className="overflow-x-auto">
+            <ul className="md:hidden divide-y divide-slate-100" aria-label={ar ? 'قائمة الطلاب' : 'Students'}>
+              {students.length === 0 && (
+                <li className="px-4 py-8 text-center text-slate-600">
+                  {ar ? 'لا يوجد طلاب ضمن نطاق صلاحيتك.' : 'No students are available within your scope.'}
+                </li>
+              )}
+              {studentPaging.pageItems.map((s) => (
+                <li key={s.id} className="flex items-start justify-between gap-3 px-4 py-3">
+                  <div className="min-w-0">
+                    <p className="font-medium text-slate-800 break-words">{s.name}</p>
+                    <p className="font-mono text-xs text-slate-600" dir="ltr">{s.id}</p>
+                    <p className="text-xs text-slate-600">{translateMajor(s.major, language)} · {translateLevel(s.level, language)}</p>
+                    <p className="text-xs text-slate-600">{ar ? 'المرشد' : 'Advisor'}: {s.advisor_name ?? '—'}</p>
+                    {canManageAcademicRecords && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSaveError('');
+                          setEditingStudent({ ...s });
+                        }}
+                        className="mt-1 text-xs font-semibold text-blue-700 hover:text-blue-900"
+                      >
+                        {ar ? 'تعديل السجل الأكاديمي' : 'Edit academic record'}
+                      </button>
+                    )}
+                  </div>
+                  <span className={`font-bold shrink-0 ${s.gpa < 2 ? 'text-red-700' : 'text-emerald-700'}`}>{s.gpa.toFixed(2)}</span>
+                </li>
+              ))}
+            </ul>
+            <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-sm">
                 <thead>
-                  <tr className="text-xs text-slate-500 bg-slate-50">
+                  <tr className="text-xs text-slate-600 bg-slate-50">
                     <th className="px-4 py-3 text-start font-semibold whitespace-nowrap">{ar ? 'الرقم' : 'ID'}</th>
                     <th className="px-4 py-3 text-start font-semibold whitespace-nowrap">{ar ? 'الاسم' : 'Name'}</th>
                     <th className="px-4 py-3 text-start font-semibold whitespace-nowrap">{ar ? 'التخصص' : 'Major'}</th>
@@ -382,12 +422,12 @@ export default function AdminDashboard({ activeTab, language, currentUser }: Adm
                 <tbody className="divide-y divide-slate-100">
                   {students.length === 0 && (
                     <tr>
-                      <td colSpan={7} className="px-4 py-8 text-center text-slate-500">
+                      <td colSpan={7} className="px-4 py-8 text-center text-slate-600">
                         {ar ? 'لا يوجد طلاب ضمن نطاق صلاحيتك.' : 'No students are available within your scope.'}
                       </td>
                     </tr>
                   )}
-                  {students.map((s) => (
+                  {studentPaging.pageItems.map((s) => (
                     <tr key={s.id} className="hover:bg-slate-50">
                       <td className="px-4 py-3 font-mono text-xs whitespace-nowrap" dir="ltr">
                         {s.id}
@@ -402,7 +442,7 @@ export default function AdminDashboard({ activeTab, language, currentUser }: Adm
                       <td className="px-4 py-3 whitespace-nowrap text-slate-600">{s.advisor_name ?? '—'}</td>
                       <td
                         className={`px-4 py-3 font-bold whitespace-nowrap ${
-                          s.gpa < 2 ? 'text-red-600' : 'text-emerald-600'
+                          s.gpa < 2 ? 'text-red-600' : 'text-emerald-700'
                         }`}
                       >
                         {s.gpa.toFixed(2)}
@@ -419,7 +459,7 @@ export default function AdminDashboard({ activeTab, language, currentUser }: Adm
                             {ar ? 'تعديل السجل الأكاديمي' : 'Edit academic record'}
                           </button>
                         ) : (
-                          <span className="text-xs text-slate-400">{ar ? 'عرض فقط' : 'View only'}</span>
+                          <span className="text-xs text-slate-600">{ar ? 'عرض فقط' : 'View only'}</span>
                         )}
                       </td>
                     </tr>
@@ -427,6 +467,7 @@ export default function AdminDashboard({ activeTab, language, currentUser }: Adm
                 </tbody>
               </table>
             </div>
+            <PaginationControls language={language} page={studentPaging.page} pageCount={studentPaging.pageCount} total={studentPaging.total} onPage={studentPaging.setPage} />
           </Card>
 
           {canViewAdvisorRoster && (
@@ -440,7 +481,7 @@ export default function AdminDashboard({ activeTab, language, currentUser }: Adm
                     <col />
                   </colgroup>
                   <thead>
-                    <tr className="text-xs text-slate-500 bg-slate-50">
+                    <tr className="text-xs text-slate-600 bg-slate-50">
                       <th className="px-4 py-3 text-start font-semibold">{ar ? 'الرقم' : 'ID'}</th>
                       <th className="px-4 py-3 text-start font-semibold">{ar ? 'الاسم' : 'Name'}</th>
                       <th className="px-4 py-3 text-start font-semibold">{ar ? 'البريد' : 'Email'}</th>
@@ -450,7 +491,7 @@ export default function AdminDashboard({ activeTab, language, currentUser }: Adm
                   <tbody className="divide-y divide-slate-100">
                     {advisors.length === 0 && (
                       <tr>
-                        <td colSpan={4} className="px-4 py-8 text-center text-slate-500">
+                        <td colSpan={4} className="px-4 py-8 text-center text-slate-600">
                           {ar ? 'لا توجد حسابات مرشدين.' : 'No advisor accounts are available.'}
                         </td>
                       </tr>
@@ -484,7 +525,7 @@ export default function AdminDashboard({ activeTab, language, currentUser }: Adm
               {saveError && <p className="text-sm text-red-600 mb-3" role="alert">{saveError}</p>}
               <Field label={ar ? 'الاسم' : 'Name'}>
                 <output className="input block bg-slate-50 text-slate-600">{editingStudent.name}</output>
-                <span className="mt-1 block text-xs text-slate-500">
+                <span className="mt-1 block text-xs text-slate-600">
                   {ar ? 'الهوية الرسمية للطالب للعرض فقط.' : 'Official student identity is read-only.'}
                 </span>
               </Field>
@@ -492,7 +533,7 @@ export default function AdminDashboard({ activeTab, language, currentUser }: Adm
                 <output className="input block bg-slate-50 text-slate-600" aria-live="off">
                   {editingStudent.gpa.toFixed(2)}
                 </output>
-                <span className="mt-1 block text-xs text-slate-500">
+                <span className="mt-1 block text-xs text-slate-600">
                   {ar
                     ? 'يُحسب المعدل تلقائياً من الدرجات المعتمدة في كشف الدرجات.'
                     : 'GPA is calculated automatically from approved transcript grades.'}
@@ -563,7 +604,7 @@ export default function AdminDashboard({ activeTab, language, currentUser }: Adm
           <div className="overflow-x-auto">
             <table className="w-full text-sm">
               <thead>
-                <tr className="text-xs text-slate-500 bg-slate-50">
+                <tr className="text-xs text-slate-600 bg-slate-50">
                   <th className="px-4 py-3 text-start font-semibold">{ar ? 'الرقم' : 'ID'}</th>
                   <th className="px-4 py-3 text-start font-semibold">{ar ? 'الاسم' : 'Name'}</th>
                   <th className="px-4 py-3 text-start font-semibold">{ar ? 'المستوى' : 'Level'}</th>
@@ -585,7 +626,7 @@ export default function AdminDashboard({ activeTab, language, currentUser }: Adm
                         <td className="px-4 py-3 text-slate-600 whitespace-nowrap">
                           {translateLevel(s.level, language)}
                         </td>
-                        <td className={`px-4 py-3 font-bold ${probation ? 'text-red-600' : 'text-emerald-600'}`}>
+                        <td className={`px-4 py-3 font-bold ${probation ? 'text-red-600' : 'text-emerald-700'}`}>
                           {s.gpa.toFixed(2)}
                         </td>
                         <td className="px-4 py-3">
@@ -617,15 +658,15 @@ export default function AdminDashboard({ activeTab, language, currentUser }: Adm
           <PageInfo page="schedule" language={language} />
           <Card>
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <h3 className="font-bold text-[#1A365D]">
+              <h2 className="font-bold text-[#1A365D]">
                 {ar ? 'المقررات الحالية' : 'Current registration'}
-              </h3>
+              </h2>
               {studentPicker}
             </div>
           </Card>
 
           {advisingLoading || planLoading ? (
-            <p className="text-center text-slate-500 py-8" role="status">{ar ? 'جارٍ التحميل…' : 'Loading…'}</p>
+            <p className="text-center text-slate-600 py-8" role="status">{ar ? 'جارٍ التحميل…' : 'Loading…'}</p>
           ) : advisingError || planError || !selectedAdvising ? (
             <div className="rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700" role="alert">
               <p>{advisingError || planError || (ar ? 'تعذّر تحميل بيانات الطالب.' : 'Could not load this student.')}</p>
@@ -647,9 +688,9 @@ export default function AdminDashboard({ activeTab, language, currentUser }: Adm
                     <div key={c.code} className="border border-slate-200 rounded-lg p-3.5">
                       <div className="flex items-center gap-2">
                         {c.reason === 'retake' ? (
-                          <RotateCcw size={14} className="text-amber-600 shrink-0" />
+                          <RotateCcw size={14} className="text-amber-700 shrink-0" />
                         ) : (
-                          <CheckCircle2 size={14} className="text-emerald-600 shrink-0" />
+                          <CheckCircle2 size={14} className="text-emerald-700 shrink-0" />
                         )}
                         <span className="font-mono text-xs font-bold text-[#1A365D]" dir="ltr">
                           {c.code}
@@ -682,7 +723,7 @@ export default function AdminDashboard({ activeTab, language, currentUser }: Adm
         <Card>
           <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
             <div>
-              <h3 className="text-lg font-bold text-[#1A365D]">{ar ? 'الخطة الدراسية' : 'Study plan'}</h3>
+              <h2 className="text-lg font-bold text-[#1A365D]">{ar ? 'الخطة الدراسية' : 'Study plan'}</h2>
               <p className="text-sm text-slate-600 mt-0.5">
                 {ar ? 'خطة الطالب: ' : 'Plan for: '}
                 <span className="font-medium text-slate-800">{selectedStudent?.name ?? ''}</span>
@@ -694,7 +735,7 @@ export default function AdminDashboard({ activeTab, language, currentUser }: Adm
                 )}
               </p>
               {selectedAdvising && (
-                <p className="text-sm text-slate-500 mt-0.5">
+                <p className="text-sm text-slate-600 mt-0.5">
                   {translateMajor(selectedAdvising.major, language)} · {translateLevel(selectedAdvising.level, language)}
                 </p>
               )}
@@ -703,7 +744,7 @@ export default function AdminDashboard({ activeTab, language, currentUser }: Adm
               {selectedAdvising && (
                 <div className="text-end">
                   <p className="text-2xl font-bold text-[#1A365D]">{pct}%</p>
-                  <p className="text-xs text-slate-500">
+                  <p className="text-xs text-slate-600">
                     {selectedAdvising.planCompletedCredits} / {totalCredits} {ar ? 'ساعة' : 'credits'}
                   </p>
                 </div>
@@ -731,7 +772,7 @@ export default function AdminDashboard({ activeTab, language, currentUser }: Adm
           <div className="space-y-5">
             <PageInfo page="plan" language={language} />
             {planHeader}
-            <p className="text-center text-slate-500 py-8" role="status">{ar ? 'جارٍ التحميل…' : 'Loading…'}</p>
+            <p className="text-center text-slate-600 py-8" role="status">{ar ? 'جارٍ التحميل…' : 'Loading…'}</p>
           </div>
         );
       }
@@ -768,7 +809,7 @@ export default function AdminDashboard({ activeTab, language, currentUser }: Adm
           {planHeader}
 
           {planLoading ? (
-            <p className="text-center text-slate-500 py-8">{ar ? 'جارٍ التحميل…' : 'Loading…'}</p>
+            <p className="text-center text-slate-600 py-8">{ar ? 'جارٍ التحميل…' : 'Loading…'}</p>
           ) : (
             <>
               {[...byLevel.entries()].map(([level, rows]) => (
@@ -792,16 +833,16 @@ export default function AdminDashboard({ activeTab, language, currentUser }: Adm
                             <span className="font-mono text-xs font-bold text-[#1A365D]" dir="ltr">
                               {r.code}
                             </span>
-                            {done && <CheckCircle2 size={15} className="text-emerald-600 shrink-0" />}
+                            {done && <CheckCircle2 size={15} className="text-emerald-700 shrink-0" />}
                             {active && <TrendingUp size={15} className="text-blue-600 shrink-0" />}
                           </div>
                           <p className="text-sm text-slate-700 mt-1.5 leading-snug">{courseTitle(r.code, r.title, language)}</p>
-                          <div className="flex items-center justify-between mt-3 pt-2.5 border-t border-slate-100 text-xs text-slate-500">
+                          <div className="flex items-center justify-between mt-3 pt-2.5 border-t border-slate-100 text-xs text-slate-600">
                             <span>
                               {ar ? 'فصل' : 'Sem'} {r.semester}
                             </span>
                             {done && r.grade && <span className="font-bold text-emerald-700">{r.grade}</span>}
-                            {r.is_elective === 1 && <span className="text-slate-400">{ar ? 'اختياري' : 'Elective'}</span>}
+                            {r.is_elective === 1 && <span className="text-slate-600">{ar ? 'اختياري' : 'Elective'}</span>}
                           </div>
                         </div>
                       );
@@ -811,7 +852,7 @@ export default function AdminDashboard({ activeTab, language, currentUser }: Adm
               ))}
 
               {studyPlan.length === 0 && !planLoading && (
-                <p className="text-center text-slate-500 py-8">{ar ? 'لا توجد خطة دراسية متاحة.' : 'No study plan available.'}</p>
+                <p className="text-center text-slate-600 py-8">{ar ? 'لا توجد خطة دراسية متاحة.' : 'No study plan available.'}</p>
               )}
             </>
           )}
@@ -840,12 +881,12 @@ export default function AdminDashboard({ activeTab, language, currentUser }: Adm
                 <h4 className="font-bold text-[#1A365D] text-base">
                   {ar ? 'تصفح الكتب والمراجع' : 'Browse Recommended Resources'}
                 </h4>
-                <p className="text-xs text-slate-500 mt-1">
+                <p className="text-xs text-slate-600 mt-1">
                   {ar ? 'المراجع العلمية والكتب المقترحة حسب التخصص الأكاديمي' : 'Recommended academic textbooks filtered by major'}
                 </p>
               </div>
               <div className="flex items-center gap-2">
-                <label className="text-xs font-semibold text-slate-500 shrink-0">
+                <label className="text-xs font-semibold text-slate-600 shrink-0">
                   {ar ? 'التصفية حسب التخصص:' : 'Filter by major:'}
                 </label>
                 <select
@@ -875,7 +916,7 @@ export default function AdminDashboard({ activeTab, language, currentUser }: Adm
             )}
 
             {!books && !booksError && (
-              <p className="text-sm text-slate-500" role="status">
+              <p className="text-sm text-slate-600" role="status">
                 {ar ? 'جارٍ تحميل المصادر…' : 'Loading resources…'}
               </p>
             )}
@@ -904,7 +945,7 @@ export default function AdminDashboard({ activeTab, language, currentUser }: Adm
                   <div className="min-w-0 flex-1 flex flex-col justify-between">
                     <div>
                       <h4 className="font-semibold text-[#1A365D] leading-snug group-hover:text-blue-700 transition-colors">{book.title}</h4>
-                      <p className="text-sm text-slate-500 mt-0.5">{book.author}</p>
+                      <p className="text-sm text-slate-600 mt-0.5">{book.author}</p>
                     </div>
                     <div>
                       <span className={`text-xs mt-2 inline-block px-2.5 py-1 rounded-md font-medium ${book.color}`}>
@@ -922,6 +963,7 @@ export default function AdminDashboard({ activeTab, language, currentUser }: Adm
 
     // -----------------------------------------------------------------------
     case 'ai':
+      if (!aiConsent) return <AiPrivacyNotice language={language} onAccepted={() => setAiConsent(true)} />;
       return (
         <div className="bg-white rounded-xl border border-slate-200 flex-1 flex flex-col min-h-0 overflow-hidden">
           <div className="p-4 border-b border-slate-200 bg-slate-50 flex items-center gap-3 shrink-0">
@@ -929,8 +971,8 @@ export default function AdminDashboard({ activeTab, language, currentUser }: Adm
               <Bot size={18} />
             </div>
             <div>
-              <h3 className="font-bold text-[#1A365D] text-sm">{ar ? 'المستشار الذكي' : 'AI Advisor'}</h3>
-              <p className="text-xs text-slate-500">
+              <h2 className="font-bold text-[#1A365D] text-sm">{ar ? 'المستشار الذكي' : 'AI Advisor'}</h2>
+              <p className="text-xs text-slate-600">
                 {isAdministrative
                   ? ar
                     ? 'يشمل جميع الطلاب'
@@ -958,7 +1000,7 @@ export default function AdminDashboard({ activeTab, language, currentUser }: Adm
               </div>
             </div>
             {chatHistoryLoading && (
-              <p className="text-center text-xs text-slate-500" role="status">
+              <p className="text-center text-xs text-slate-600" role="status">
                 {ar ? 'جارٍ تحميل المحادثة السابقة…' : 'Loading previous conversation…'}
               </p>
             )}
@@ -1019,6 +1061,7 @@ export default function AdminDashboard({ activeTab, language, currentUser }: Adm
               <Send size={16} className="rtl:-scale-x-100" />
             </button>
           </form>
+          <AiConsentWithdraw language={language} onWithdrawn={() => { setAiConsent(false); setChatLog([]); }} />
         </div>
       );
 
@@ -1101,7 +1144,7 @@ const Modal: React.FC<{ title: string; closeLabel: string; onClose: () => void; 
         aria-modal="true"
         aria-labelledby={titleId}
       >
-        <h3 id={titleId} className="text-lg font-bold text-[#1A365D] mb-5">{title}</h3>
+        <h2 id={titleId} className="text-lg font-bold text-[#1A365D] mb-5">{title}</h2>
         {children}
       </div>
     </div>
@@ -1141,14 +1184,14 @@ function ScheduleGrid({
   return (
     <Card title={ar ? 'المقررات المسجّلة حالياً' : 'Current registered courses'}>
       {courses.length === 0 ? (
-        <p className="text-sm text-slate-500">
+        <p className="text-sm text-slate-600">
           {ar ? 'لا توجد مقررات مسجّلة حالياً.' : 'No courses currently registered.'}
         </p>
       ) : (
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
-              <tr className="border-b border-slate-200 text-slate-500">
+              <tr className="border-b border-slate-200 text-slate-600">
                 <th className="text-start py-2 px-3 font-semibold">{ar ? 'رمز المقرر' : 'Course'}</th>
                 <th className="text-start py-2 px-3 font-semibold">{ar ? 'اسم المقرر' : 'Title'}</th>
                 <th className="text-start py-2 px-3 font-semibold">{ar ? 'الساعات' : 'Credits'}</th>
