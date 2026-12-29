@@ -17,8 +17,7 @@ services:
         sync: false
       - key: GEMINI_MODEL
         value: gemini-3.6-flash
-      # Optional: set this to the public /health URL only if an always-on
-      # external monitor is not available. Render free instances may still
-      # suspend despite in-process pings; an external monitor is preferred.
+      # Optional override. By default the server pings its own public
+      # /api/health (from Render's RENDER_EXTERNAL_URL) every 10 minutes.
       - key: KEEPALIVE_URL
         sync: false

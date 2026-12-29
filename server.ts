@@ -1607,9 +1607,14 @@ async function validateDatabaseAfterBind(db: Client, env: Env): Promise<void> {
   }
 }
 
-/** Optional process-local keep-alive; configure KEEPALIVE_URL for a public URL. */
+/**
+ * Keeps a free Render instance awake by requesting its own public health URL.
+ * Render sets RENDER_EXTERNAL_URL itself, so no configuration is needed there;
+ * KEEPALIVE_URL overrides the address on any other host.
+ */
 function startOptionalKeepAlive(env: Env): void {
-  const url = process.env.KEEPALIVE_URL?.trim();
+  const renderUrl = process.env.RENDER_EXTERNAL_URL?.trim();
+  const url = process.env.KEEPALIVE_URL?.trim() || (renderUrl ? `${renderUrl.replace(/\/+$/, '')}/api/health` : '');
   if (!url || env.NODE_ENV !== 'production') return;
   let parsed: URL;
   try {
@@ -1624,10 +1629,15 @@ function startOptionalKeepAlive(env: Env): void {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 10_000);
     void fetch(parsed, { signal: controller.signal, headers: { 'User-Agent': 'smart-advising-keepalive' } })
+      .then((res) => {
+        if (!res.ok) console.warn(`[KeepAlive] Ping returned HTTP ${res.status}.`);
+        return res.body?.cancel();
+      })
       .catch((err) => console.warn('[KeepAlive] Ping failed:', err instanceof Error ? err.message : String(err)))
       .finally(() => clearTimeout(timeout));
   }, intervalMs);
   timer.unref?.();
+  console.log(`[KeepAlive] Pinging ${parsed.origin}${parsed.pathname} every ${Math.round(intervalMs / 1000)}s.`);
   process.once('SIGTERM', () => clearInterval(timer));
   process.once('SIGINT', () => clearInterval(timer));
 }
