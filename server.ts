@@ -23,8 +23,6 @@ import { createPostgresClient } from './database/postgres.js';
 
 import {
   ADMIN_ROLES,
-  adminResetPassword,
-  changeOwnPassword,
   listManagedAccounts,
   setAccountActive,
   buildClearSessionCookieHeader,
@@ -682,17 +680,9 @@ app.use('/api/*', async (c, next) => {
   await next();
 });
 
-// -- Forced password change: until it is done only these routes work ---------
+// -- Passwords are fixed: no forced change, no self-service change, no admin reset --
 
-const PASSWORD_CHANGE_EXEMPT = new Set(['/api/me', '/api/logout', '/api/account/password']);
-
-app.use('/api/*', async (c, next) => {
-  const user = c.get('user');
-  if (user?.mustChangePassword && !PASSWORD_CHANGE_EXEMPT.has(c.req.path)) {
-    return c.json({ error: 'Password change required.', code: 'PASSWORD_CHANGE_REQUIRED' }, 403);
-  }
-  await next();
-});
+const PASSWORD_CHANGES_DISABLED = { error: 'Password changes are disabled.', code: 'PASSWORD_CHANGE_DISABLED' } as const;
 
 // ---------------------------------------------------------------------------
 // Rate limiters (in-memory, per process)
@@ -929,32 +919,8 @@ const requireStudentManagement = requireAuth(
   'Advisor',
 );
 
-/** Change the caller's own password; the current password is always required. */
-app.post('/api/account/password', requireAuth(), async (c) => {
-  const me = c.get('user') as SessionUser;
-  const failureKeys = loginFailureKeys(clientIp(c), `password:${me.id}`);
-  const limited = failureBacklogFull(failureKeys, Date.now());
-  if (limited) {
-    c.header('Retry-After', String(limited.retryAfter));
-    return c.json({ error: 'Too many attempts. Try again later.', code: 'RATE_LIMITED', retryAfter: limited.retryAfter }, 429);
-  }
-  const body = await readJsonBody(c);
-  const currentPassword = typeof body.currentPassword === 'string' ? body.currentPassword : '';
-  const newPassword = typeof body.newPassword === 'string' ? body.newPassword : '';
-  if (!currentPassword || !newPassword) {
-    return c.json({ error: 'Current and new password are required.', code: 'MISSING_FIELDS' }, 400);
-  }
-  const result = await changeOwnPassword(
-    c.get('db'), me.id, currentPassword, newPassword, readSessionCookie(c.req.header('cookie')), auditContext(c),
-  );
-  if (!result.ok) {
-    if (result.code === 'INVALID_CURRENT_PASSWORD') await penalizeFailure(failureKeys, Date.now());
-    const status = result.code === 'INVALID_CURRENT_PASSWORD' ? 403 : 400;
-    return c.json({ error: result.message ?? 'Password was not changed.', code: result.code }, status);
-  }
-  clearFailures(failureKeys);
-  return c.json({ success: true });
-});
+/** Disabled: passwords are fixed and cannot be changed. */
+app.post('/api/account/password', requireAuth(), (c) => c.json(PASSWORD_CHANGES_DISABLED, 403));
 
 // -- Account administration (System Admin only) ----------------------------
 
@@ -962,17 +928,8 @@ app.get('/api/admin/accounts', requireSystemAdmin, async (c) => {
   return c.json({ accounts: await listManagedAccounts(c.get('db')) });
 });
 
-/** Generates a random temporary password, shown once in this response only. */
-app.post('/api/admin/accounts/:id/reset-password', requireSystemAdmin, async (c) => {
-  const me = c.get('user') as SessionUser;
-  const targetId = requireParam(c, 'id');
-  if (targetId === me.id) {
-    return c.json({ error: 'Use the change-password form for your own account.', code: 'USE_PASSWORD_CHANGE' }, 400);
-  }
-  const result = await adminResetPassword(c.get('db'), targetId, auditContext(c));
-  if (!result.ok) return c.json({ error: 'Account not found.', code: result.code }, 404);
-  return c.json({ temporaryPassword: result.temporaryPassword, mustChangePassword: true });
-});
+/** Disabled: passwords are fixed and cannot be reset. */
+app.post('/api/admin/accounts/:id/reset-password', requireSystemAdmin, (c) => c.json(PASSWORD_CHANGES_DISABLED, 403));
 
 app.post('/api/admin/accounts/:id/active', requireSystemAdmin, async (c) => {
   const me = c.get('user') as SessionUser;

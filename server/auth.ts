@@ -161,7 +161,7 @@ function sessionUserFromRow(row: Row): SessionUser {
     phone: row.phone === null ? null : String(row.phone),
     department: String(row.department),
     role: role as ApplicationRole,
-    mustChangePassword: Number(row.must_change_password) === 1,
+    mustChangePassword: false, // password changes are disabled
     aiConsent: row.ai_consent_at !== null && row.ai_consent_at !== undefined,
   };
 }
@@ -368,6 +368,6 @@ export async function listManagedAccounts(db: Client): Promise<ManagedAccount[]>
     email: String(row.email),
     role: String(row.role) as ApplicationRole,
     isActive: Number(row.is_active) === 1,
-    mustChangePassword: Number(row.must_change_password) === 1,
+    mustChangePassword: false, // password changes are disabled
   }));
 }

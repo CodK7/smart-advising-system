@@ -135,12 +135,12 @@ async function run(): Promise<void> {
   check('all 16 official users can log in simultaneously', simultaneousLogins.every(Boolean));
 
   console.log('\nFive-role backend authorization:\n');
-  const system = sessionsById.get('STF00001')!;
-  const registrar = sessionsById.get('STF00002')!;
-  const affairs = sessionsById.get('STF00003')!;
-  const advisor = sessionsById.get('STF00004')!;
-  const otherAdvisor = sessionsById.get('STF00005')!;
-  const student = sessionsById.get('STU00001')!;
+  const system = sessionsById.get('32e87366')!;
+  const registrar = sessionsById.get('32e87367')!;
+  const affairs = sessionsById.get('32e87368')!;
+  const advisor = sessionsById.get('82e29746')!;
+  const otherAdvisor = sessionsById.get('82e29747')!;
+  const student = sessionsById.get('S26s3216')!;
 
   check('System Admin can read university settings', (await system.get('/api/settings')).status === 200);
   check('System Admin can read staff management', (await system.get('/api/admin/staff')).status === 200);
@@ -164,7 +164,7 @@ async function run(): Promise<void> {
       stats.atRiskStudents === 2 && stats.goodStandingStudents === 6 && stats.averageGpa === 2.81,
   );
   check('Student Affairs Admin cannot read the full staff-management endpoint', (await affairs.get('/api/admin/staff')).status === 403);
-  check('Student Affairs Admin cannot mutate staff accounts', (await affairs.post('/api/admin/update-staff', { id: 'STF00004' })).status === 404);
+  check('Student Affairs Admin cannot mutate staff accounts', (await affairs.post('/api/admin/update-staff', { id: '82e29746' })).status === 404);
   check(
     'Student Affairs Admin cannot mutate registrar-owned academic records',
     (await affairs.post('/api/admin/update-student', { id: STUDENTS[0].id, advisor_id: STAFF.find((person) => person.role === 'Advisor')!.id })).status === 403,
@@ -177,72 +177,72 @@ async function run(): Promise<void> {
   check(
     'Advisor roster exposes only assigned students for the study-plan selector',
     advisorRoster.status === 200 && Array.isArray(advisorRoster.data) &&
-      advisorRoster.data.length > 0 && advisorRoster.data.every((row) => record(row).advisor_id === 'STF00004'),
+      advisorRoster.data.length > 0 && advisorRoster.data.every((row) => record(row).advisor_id === '82e29746'),
   );
   check('Advisor cannot read institution statistics', (await advisor.get('/api/admin/stats')).status === 403);
 
-  const assignedDetail = await advisor.get('/api/admin/student/STU00001/detail');
+  const assignedDetail = await advisor.get('/api/admin/student/S26s3216/detail');
   check(
     'Advisor can read detail for an assigned student',
-    assignedDetail.status === 200 && record(record(assignedDetail.data).profile).id === 'STU00001' && Array.isArray(record(assignedDetail.data).studyPlan),
+    assignedDetail.status === 200 && record(record(assignedDetail.data).profile).id === 'S26s3216' && Array.isArray(record(assignedDetail.data).studyPlan),
   );
   check(
     'Advisor cannot read detail for an unassigned student',
-    (await advisor.get('/api/admin/student/STU00002/detail')).status === 403,
+    (await advisor.get('/api/admin/student/S26s3217/detail')).status === 403,
   );
   check(
     'System Admin can read any student detail',
-    (await system.get('/api/admin/student/STU00002/detail')).status === 200,
+    (await system.get('/api/admin/student/S26s3217/detail')).status === 200,
   );
   check(
     'Student Affairs Admin can read student detail',
-    (await affairs.get('/api/admin/student/STU00002/detail')).status === 200,
+    (await affairs.get('/api/admin/student/S26s3217/detail')).status === 200,
   );
   check(
     'Student cannot use the staff student-detail endpoint',
-    (await student.get('/api/admin/student/STU00001/detail')).status === 403,
+    (await student.get('/api/admin/student/S26s3216/detail')).status === 403,
   );
 
   check(
     'Advisor can read advising for an assigned student through the staff route',
-    (await advisor.get('/api/admin/student/STU00001/advising')).status === 200,
+    (await advisor.get('/api/admin/student/S26s3216/advising')).status === 200,
   );
   check(
     'Advisor cannot read advising for an unassigned student through the staff route',
-    (await advisor.get('/api/admin/student/STU00002/advising')).status === 403,
+    (await advisor.get('/api/admin/student/S26s3217/advising')).status === 403,
   );
   check(
     'Advisor can read the published plan for an assigned student',
-    (await advisor.get('/api/student/STU00001/study-plan')).status === 200,
+    (await advisor.get('/api/student/S26s3216/study-plan')).status === 200,
   );
   check(
     'Advisor cannot read the published plan for an unassigned student',
-    (await advisor.get('/api/student/STU00002/study-plan')).status === 403,
+    (await advisor.get('/api/student/S26s3217/study-plan')).status === 403,
   );
   check(
     'Registrar Admin can read any student advising report',
-    (await registrar.get('/api/admin/student/STU00002/advising')).status === 200,
+    (await registrar.get('/api/admin/student/S26s3217/advising')).status === 200,
   );
 
-  const createdNote = await advisor.post('/api/advisor/notes', { student_id: 'STU00001', content: 'Integration note' });
+  const createdNote = await advisor.post('/api/advisor/notes', { student_id: 'S26s3216', content: 'Integration note' });
   const createdNoteId = Number(record(createdNote.data).id);
   check('Advisor can add a note for an assigned student', createdNote.status === 200 && Number.isSafeInteger(createdNoteId));
-  const advisorNotes = await advisor.get('/api/advisor/notes/STU00001');
+  const advisorNotes = await advisor.get('/api/advisor/notes/S26s3216');
   check(
     'Advisor can read only their notes for an assigned student',
     advisorNotes.status === 200 && Array.isArray(advisorNotes.data) && advisorNotes.data.some((note) => record(note).id === createdNoteId),
   );
   check(
     'Advisor cannot add a note for an unassigned student',
-    (await advisor.post('/api/advisor/notes', { student_id: 'STU00002', content: 'Blocked note' })).status === 403,
+    (await advisor.post('/api/advisor/notes', { student_id: 'S26s3217', content: 'Blocked note' })).status === 403,
   );
   check(
     'Another Advisor cannot read notes for a student not assigned to them',
-    (await otherAdvisor.get('/api/advisor/notes/STU00001')).status === 403,
+    (await otherAdvisor.get('/api/advisor/notes/S26s3216')).status === 403,
   );
   check(
     'Administrators cannot read private Advisor notes',
-    (await system.get('/api/advisor/notes/STU00001')).status === 403,
+    (await system.get('/api/advisor/notes/S26s3216')).status === 403,
   );
   check(
     'Another Advisor cannot delete a note they do not own',
@@ -253,9 +253,9 @@ async function run(): Promise<void> {
     (await advisor.post('/api/advisor/notes/delete', { id: createdNoteId })).status === 200,
   );
 
-  const sentMessage = await student.post('/api/messages', { receiver_id: 'STF00004', content: 'Performance regression message' });
+  const sentMessage = await student.post('/api/messages', { receiver_id: '82e29746', content: 'Performance regression message' });
   check('Student can send an advisor message through the scoped relationship query', sentMessage.status === 200);
-  const advisorConversation = await advisor.get('/api/messages?with=STU00001');
+  const advisorConversation = await advisor.get('/api/messages?with=S26s3216');
   check(
     'Advisor conversation query returns the scoped message',
     advisorConversation.status === 200 && Array.isArray(advisorConversation.data) &&
@@ -265,19 +265,19 @@ async function run(): Promise<void> {
   check(
     'Advisor unread counts return the student message',
     advisorUnread.status === 200 && Array.isArray(advisorUnread.data) &&
-      advisorUnread.data.some((count) => record(count).sender_id === 'STU00001' && Number(record(count).count) === 1),
+      advisorUnread.data.some((count) => record(count).sender_id === 'S26s3216' && Number(record(count).count) === 1),
   );
-  check('Advisor can mark the scoped message as read', (await advisor.post('/api/messages/read', { senderId: 'STU00001' })).status === 200);
+  check('Advisor can mark the scoped message as read', (await advisor.post('/api/messages/read', { senderId: 'S26s3216' })).status === 200);
 
-  check('Student can read their own profile', (await student.get('/api/student/STU00001/profile')).status === 200);
-  check('Student cannot read another student profile', (await student.get('/api/student/STU00002/profile')).status === 403);
-  check('Student can read only their own published plan', (await student.get('/api/student/STU00001/study-plan')).status === 200);
-  check('Student cannot read another student published plan', (await student.get('/api/student/STU00002/study-plan')).status === 403);
-  check('Registrar Admin can read any selected student published plan', (await registrar.get('/api/student/STU00002/study-plan')).status === 200);
-  check('Student Affairs Admin can read any selected student published plan', (await affairs.get('/api/student/STU00002/study-plan')).status === 200);
+  check('Student can read their own profile', (await student.get('/api/student/S26s3216/profile')).status === 200);
+  check('Student cannot read another student profile', (await student.get('/api/student/S26s3217/profile')).status === 403);
+  check('Student can read only their own published plan', (await student.get('/api/student/S26s3216/study-plan')).status === 200);
+  check('Student cannot read another student published plan', (await student.get('/api/student/S26s3217/study-plan')).status === 403);
+  check('Registrar Admin can read any selected student published plan', (await registrar.get('/api/student/S26s3217/study-plan')).status === 200);
+  check('Student Affairs Admin can read any selected student published plan', (await affairs.get('/api/student/S26s3217/study-plan')).status === 200);
   for (const [studentId, major] of [
-    ['STU00001', 'Cyber and Information Security'],
-    ['STU00004', 'Data Science and Artificial Intelligence'],
+    ['S26s3216', 'Cyber and Information Security'],
+    ['S26s3219', 'Data Science and Artificial Intelligence'],
   ]) {
     const plan = await system.get(`/api/student/${studentId}/study-plan`);
     const planRows = Array.isArray(plan.data) ? plan.data.map(record) : [];
@@ -329,14 +329,14 @@ async function run(): Promise<void> {
   const staffList = await system.get('/api/admin/staff');
   check('staff endpoint exposes exactly 8 official staff accounts', staffList.status === 200 && Array.isArray(staffList.data) && staffList.data.length === 8);
   const unavailablePlanUpdate = await registrar.post('/api/admin/update-student', {
-    id: 'STU00001',
+    id: 'S26s3216',
     level: 'Diploma Second Year',
   });
   check(
     'Registrar cannot assign courses for an unavailable official study plan',
     unavailablePlanUpdate.status === 400 && record(unavailablePlanUpdate.data).code === 'MISSING_STUDY_PLAN',
   );
-  const cyberProfile = await system.get('/api/student/STU00001/profile');
+  const cyberProfile = await system.get('/api/student/S26s3216/profile');
   check(
     'Rejected unavailable-plan update leaves the official student record unchanged',
     cyberProfile.status === 200 && record(cyberProfile.data).level === 'Advanced Diploma',

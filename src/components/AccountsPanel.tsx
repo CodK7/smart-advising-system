@@ -83,15 +83,6 @@ export default function AccountsPanel({ language, currentUserId }: { language: '
                 <button
                   type="button"
                   className={buttonClass}
-                  onClick={() => {
-                    if (window.confirm(t.confirmReset)) {
-                      void run(async () => { setIssued((await api.resetAccountPassword(account.id)).temporaryPassword); });
-                    }
-                  }}
-                >{t.reset}</button>
-                <button
-                  type="button"
-                  className={buttonClass}
                   onClick={() => void run(async () => { await api.setAccountActive(account.id, !account.isActive); })}
                 >{account.isActive ? t.disable : t.enable}</button>
               </div>
@@ -113,15 +104,6 @@ export default function AccountsPanel({ language, currentUserId }: { language: '
                 <td className="px-2 py-2">
                   {account.id !== currentUserId && (
                     <div className="flex flex-wrap gap-2">
-                      <button
-                        type="button"
-                        className={buttonClass}
-                        onClick={() => {
-                          if (window.confirm(t.confirmReset)) {
-                            void run(async () => { setIssued((await api.resetAccountPassword(account.id)).temporaryPassword); });
-                          }
-                        }}
-                      >{t.reset}</button>
                       <button
                         type="button"
                         className={buttonClass}

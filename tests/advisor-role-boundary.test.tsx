@@ -21,9 +21,9 @@ vi.mock('../src/api', async (importOriginal) => {
 });
 
 const advisor: User = {
-  id: 'STF00004',
+  id: '82e29746',
   name: 'مرشد 1',
-  email: 'stf00004@example.test',
+  email: '82e29746@utas.edu.om',
   department: 'Information Technology',
   role: 'Advisor',
 };

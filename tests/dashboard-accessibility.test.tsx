@@ -17,9 +17,9 @@ vi.mock('../src/components/RegistrarAdminDashboard', () => ({ default: () => <di
 vi.mock('../src/components/StudentAffairsAdminDashboard', () => ({ default: () => <div>Student affairs admin surface</div> }));
 
 const student: User = {
-  id: 'STU00001',
+  id: 'S26s3216',
   name: 'Test User',
-  email: 'stu00001@example.test',
+  email: '26s3216@utas.edu.om',
   department: 'Information Technology',
   role: 'Student',
 };
@@ -50,7 +50,7 @@ describe('dashboard navigation accessibility', () => {
   });
 
   it('keeps administrator-only and messaging tabs out of the wrong role surfaces', () => {
-    const admin: User = { ...student, id: 'STF00001', role: 'System Admin' };
+    const admin: User = { ...student, id: '32e87366', role: 'System Admin' };
     const { unmount } = render(<Dashboard currentUser={admin} language="en" onLogout={vi.fn()} />);
     expect(screen.queryByRole('button', { name: 'University settings' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Messages' })).not.toBeInTheDocument();
